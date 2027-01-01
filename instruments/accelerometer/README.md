@@ -19,11 +19,26 @@ survives switching while their processes live.
 
 ## Program boundaries
 
-[FastChat](chat.c) is a native boot-time draft editor. It has a touch
-keyboard, punctuation, Shift, line breaks, cursor positioning and backspace.
-Up to 2,048 ASCII characters stay in RAM. A process exit or reboot discards
-the draft. There is no history, account, network, send operation or automatic
-transfer to the [Android application](https://github.com/isomorphisms/fastchat).
+[FastChat](chat.c) opens directly into a sample conversation with the
+keyboard ready. Tap the top-left menu to switch between three built-in
+examples or tap **+** to start a chat. The left drawer shows the active
+chat and previews drafts. Each conversation keeps its own cursor, draft
+and reading position. Tap the conversation to hide the keyboard and read
+20 lines instead of ten. Page with the arrows beside the title. Tap the
+composer to resume typing. Swipe up still opens Home.
+
+The keyboard supports Shift, symbols, line breaks and backspace. Tap
+inside the draft to place the cursor. Tapping the top or bottom line
+reveals more of a long draft. **Send** appends a nonblank message to this
+chat in RAM and clears its composer. Only the examples have replies.
+There is no model, delivery queue, network, account initialization, disk
+history or connection to the [Android app](https://github.com/isomorphisms/fastchat).
+
+The process holds at most eight chats including the examples. Each has
+a 2,048-character ASCII draft and room for 16 local messages totaling up
+to 4,096 characters. The fixed arrays start in zero-filled memory. Full
+histories disable Send and retain the draft. No earlier message is evicted.
+Switching apps preserves this state. A process exit or reboot discards it.
 
 [Material Files](browser.c) implements a native read-only subset of the file
 browser. The [Android app](https://github.com/zhanghai/MaterialFiles) needs a
@@ -132,10 +147,38 @@ Generated output goes under `_/out/accelerometer`.
   Ten fresh instrument boots verify the first virtual pixels. The first
   also covers movement, expiry, recovery, Home and both other programs.
   Additional cases cover absent and delayed sensors, absent display,
-  FastChat typing and draft retention without sensor or disk, direct
+  FastChat typing, chat selection, draft retention, local Send and reading
+  without a sensor or disk, direct
   Material Files navigation with no sensor, directory reading without
   display, a missing disk and launching from the touch picker. Host and guest captures must agree byte for
   byte. Normal application switches must not reopen the display.
+
+## FastChat measurements
+
+The ten FastChat rows of `boot-attempts.tsv` each represent a fresh virtual
+boot with network, sensor and disk absent. They verify the first screen
+and the changed screen after a tap on **h**. The first run also exercises
+the longer navigation sequence. These rows stay separate from the ten
+Accelerometer timings in `virtual-boot.tsv`.
+
+The guest reports PID 1 entry to the first acknowledged display submission,
+time inside each of the first two calls to `chat_draw`, and receipt of
+the first effective tap in FastChat through acknowledgement of its changed
+frame. The last interval includes editing, drawing, IPC, the owner's copy
+and KMS submission. It excludes physical touch detection and panel scanout.
+Serial logging and the one read of `/proc/self/statm` occur after the
+corresponding acknowledgement. The resident count is approximate, in
+4 KiB guest pages, including the shared frame. It excludes PID 1's KMS
+buffers. For the ARM file size, use the ramdisk build's byte counts and
+inspect `root/fastchat` with `size` for its static sections.
+
+On Linux, `make -C instruments/accelerometer chat-bench` needs a host C
+compiler, `size` and `/proc/self/smaps_rollup`. Set `CHAT_SRC` to the
+corresponding directory in a baseline checkout to measure the old renderer
+with the same harness. Each of 31 fresh children first touches a full
+720 × 1280 buffer, types **h**, then repaints 31 times. The report gives
+median and p95 host timings and process RSS including the harness, libc
+and pixels. These timings exclude startup, IPC, the display copy and KMS.
 
 ## Reading the boot results
 

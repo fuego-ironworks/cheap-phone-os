@@ -15,6 +15,12 @@ def trace(*events):
     return "".join(f"accel {event}\n" for event in events)
 
 
+CHAT_TRACE = trace("pid1_ns 1", "chat_ns 2", "display_open_ns 4", "input_ready_ns 5",
+                   "chat_draw_start_ns 6", "chat_draw_end_ns 14", "chat_commit_ns 20",
+                   "chat_first_tap_ns 100", "chat_draw_start_ns 103",
+                   "chat_draw_end_ns 109", "chat_commit_ns 120", "chat_resident_pages 904")
+
+
 class Controls(unittest.TestCase):
     def test_missing_device_never_presents(self):
         cases = {
@@ -42,14 +48,41 @@ class Controls(unittest.TestCase):
             boot.exercise(vm, path)
             self.assertEqual(factory.return_value.call_args.args[0], "tilted")
         for trial, views in [
-            ("fastchat", ["chat", "chat-h", "chat-hi", "home-chat", "chat-hi", "chat-h"]),
+            ("fastchat", ["chat", "chat-h", "chat-hi", "home-chat", "chat-hi", "chat-h",
+                          "chat-index", "chat-second", "chat-second-index", "chat-h",
+                          "chat-sent", "chat-older", "chat-sent", "chat-older",
+                          "chat-read", "chat-sent"]),
+            ("fastchat-2", ["chat", "chat-h"]),
             ("no-storage", ["files-wait", "home-files"]),
             ("material-files", ["files", "notes", "level"])
         ]:
-            with patch.object(boot, "verifier") as factory, patch.object(boot, "log"), \
+            with patch.object(boot, "verifier") as factory, \
+                    patch.object(boot, "log", return_value=CHAT_TRACE), \
                     patch.object(boot, "validate_selected", return_value=True):
-                boot.verify_selected(vm, path, trial)
+                result = boot.verify_selected(vm, path, trial)
+                if trial in boot.CHAT_TRIALS:
+                    self.assertEqual(result, (19, 8, 20, 6, 904))
                 self.assertEqual([call.args[0] for call in factory.return_value.call_args_list], views)
+
+    def test_chat_timings_wait_for_changed_frame_ack(self):
+        partial_ack = CHAT_TRACE.split("commit_ns 120")[0] + "commit_ns 1"
+        with patch.object(boot, "log", side_effect=[partial_ack, CHAT_TRACE[:-2], CHAT_TRACE]) as log:
+            self.assertEqual(boot.chat_timings(Path("chat.log")), (19, 8, 20, 6, 904))
+            self.assertEqual(log.call_count, 3)
+        with patch.object(boot, "log", return_value=CHAT_TRACE[:-2]), \
+                patch.object(boot.time, "monotonic", side_effect=[0, 3]), \
+                self.assertRaisesRegex(RuntimeError, "missing first-key"):
+            boot.chat_timings(Path("chat.log"))
+        for bad in (CHAT_TRACE.replace("chat_first_tap_ns", "unknown"),
+                    CHAT_TRACE.replace("tap_ns 100", "tap_ns 19"),
+                    CHAT_TRACE.replace("end_ns 14", "end_ns 21"),
+                    CHAT_TRACE.replace("commit_ns 120", "commit_ns 108"),
+                    CHAT_TRACE.replace("pages 904", "pages 0"),
+                    trace("chat_resident_pages 900") + CHAT_TRACE,
+                    CHAT_TRACE + trace("chat_commit_ns 130")):
+            with patch.object(boot, "log", return_value=bad), \
+                    self.assertRaisesRegex(RuntimeError, "timing"):
+                boot.chat_timings(Path("chat.log"))
 
     def test_picker_delays_app_launch(self):
         menu = trace("first_page 3", "home_ns 3", "home_commit_ns 4")
@@ -131,6 +164,15 @@ class Reports(unittest.TestCase):
         self.enterContext(redirect_stdout(io.StringIO()))
         self.volume = self.enterContext(patch.object(boot, "make_volume"))
 
+    def test_identical_pixels_cannot_certify_first_key(self):
+        for view in ("chat", "chat-h", "guest-chat", "guest-chat-h"):
+            Path(view + ".ppm").write_bytes(b"same")
+        with patch.object(boot, "command"):
+            verify = boot.verifier(Mock(), Path("chat.log"), "fastchat")
+            verify("chat")
+            with self.assertRaisesRegex(RuntimeError, "unchanged reference"):
+                verify("chat-h", 432, 1000)
+
     def test_volume_failure_cannot_leave_a_stale_pass(self):
         reports = [Path("virtual-boot.tsv"), Path("boot-attempts.tsv")]
         for report in reports:
@@ -141,12 +183,19 @@ class Reports(unittest.TestCase):
         self.assertFalse(any(report.exists() for report in reports))
 
     def test_even_fast_replays_leave_physical_error_unknown(self):
-        with patch.object(boot, "boot", return_value=(30, 20, 10, 1, 2, 3, 10)):
+        def sample(kernel, trial):
+            return (19, 8, 20, 6, 904) if trial in boot.CHAT_TRIALS else (30, 20, 10, 1, 2, 3, 10)
+
+        with patch.object(boot, "boot", side_effect=sample):
             boot.run("kernel")
         timings = table("virtual-boot.tsv")
         attempts = table("boot-attempts.tsv")
         self.assertEqual([row["trial"] for row in timings], [str(i) for i in range(1, 11)])
-        self.assertEqual(len(attempts), 18)
+        self.assertEqual(len(attempts), 27)
+        chat = [row for row in attempts if row["first_program"] == "fastchat"]
+        self.assertEqual([row["trial"] for row in chat], list(boot.CHAT_TRIALS))
+        self.assertTrue(all(row["storage"] == row["sensor"] == "absent"
+                            and row["guest_chat_resident_pages"] == "904" for row in chat))
         self.assertEqual(attempts[17]["first_program"], "home")
         self.assertEqual([row["first_program"] for row in attempts[13:17]],
                          ["fastchat", "material-files", "material-files", "material-files"])
@@ -156,6 +205,9 @@ class Reports(unittest.TestCase):
         self.assertEqual(attempts[11]["display"], "absent")
         self.assertEqual(attempts[12]["sensor"], "a1-replay-after-1500ms")
         self.assertEqual(attempts[13]["storage"], "absent")
+        self.assertEqual([attempts[13][key] for key in boot.CHAT_METRICS], ["19", "8", "20", "6", "904"])
+        self.assertTrue(all(row[key] == "" for row in attempts if row["trial"] not in boot.CHAT_TRIALS
+                            for key in boot.CHAT_METRICS))
         self.assertEqual(attempts[14]["storage"], "virtio-ext2-ro-attached")
         self.assertTrue(all(row["qemu_result"] == "PASS" for row in attempts))
         for row in timings + attempts:
