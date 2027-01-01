@@ -1,0 +1,44 @@
+name: Accelerometer cold start
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/accelerometer.yml'
+      - 'instruments/accelerometer/**'
+      - 'kernel/experiments/accelerometer/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arm:
+    name: ARM Linux and virtual display
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      KERNEL: 458ce51d0356ee60c93f9f807d9827cf2a41643d
+      ARCH: arm
+      CROSS_COMPILE: arm-linux-gnueabi-
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bc bison flex libssl-dev gcc-arm-linux-gnueabi linux-libc-dev-armel-cross libc6-dev-armel-cross cpio qemu-system-arm
+      - uses: actions/cache@v4
+        id: kernel
+        with:
+          path: _/out/virt
+          key: linux-virt-arm-v1-${{ env.KERNEL }}-${{ hashFiles('instruments/accelerometer/virt.config') }}
+      - name: Build Linux 5.15.149 for QEMU virt only
+        if: steps.kernel.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p _/linux _/out/virt
+          curl --fail --location --retry 3 "https://codeload.github.com/gregkh/linux/tar.gz/$KERNEL" | tar -xz -C _/linux --strip-components=1
+          make -s -C _/linux KCONFIG_ALLCONFIG="$PWD/instruments/accelerometer/virt.config" allnoconfig
+          grep -E '^(CONFIG_(ARCH_VIRT|VFP|AEABI|BLK_DEV_INITRD|BINFMT_ELF|SERIAL_AMBA_PL011_CONSOLE|DRM_VIRTIO_GPU|VIRTIO_MMIO|DEVTMPFS))=y' _/linux/.config
+          make -s -C _/linux -j"$(nproc)" zImage
+          cp _/linux/arch/arm/boot/zImage _/linux/.config _/out/virt/
+          sha256sum _/out/virt/zImage
