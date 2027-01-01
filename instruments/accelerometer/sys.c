@@ -78,24 +78,35 @@ int mount_devices(void)
     console = os_open("/dev/console", 1 | 0400); /* O_WRONLY | O_NOCTTY */
     if (console < 0)
         console = 1; /* inherit initial kernel console when available */
-    mark("devtmpfs_ns", now_ns());
     return result == 0;
 }
 
-struct arm_time { long seconds, ns; };
+/* The small 5.15 kernel can omit the old time32 ABI. The 4.14
+ * donor predates clock_gettime64. Both use the same boot-clock origin. */
+struct time64 { int64_t seconds, ns; };
+struct time32 { int32_t seconds, ns; };
 
 uint64_t now_ns(void)
 {
-    struct arm_time t;
-    if (invoke(__NR_clock_gettime, 7 /* CLOCK_BOOTTIME */, (long)&t, 0, 0, 0, 0) < 0)
-        return 0;
-    return (uint64_t)t.seconds * 1000000000u + t.ns;
+    struct time64 wide;
+    struct time32 old;
+    long result = invoke(__NR_clock_gettime64, 7 /* CLOCK_BOOTTIME */, (long)&wide, 0, 0, 0, 0);
+    if (result == 0)
+        return (uint64_t)wide.seconds * 1000000000u + wide.ns;
+    if (result == -38 /* ENOSYS */ &&
+        invoke(__NR_clock_gettime, 7, (long)&old, 0, 0, 0, 0) == 0)
+        return (uint64_t)old.seconds * 1000000000u + old.ns;
+    return 0;
 }
 
 void sleep_ms(unsigned ms)
 {
-    struct arm_time t = { ms / 1000, ms % 1000 * 1000000 };
-    invoke(__NR_nanosleep, (long)&t, 0, 0, 0, 0, 0);
+    struct time64 wide = { ms / 1000, ms % 1000 * 1000000 };
+    if (invoke(__NR_clock_nanosleep_time64, 1 /* CLOCK_MONOTONIC */, 0,
+               (long)&wide, 0, 0, 0) == -38) {
+        struct time32 old = { wide.seconds, wide.ns };
+        invoke(__NR_nanosleep, (long)&old, 0, 0, 0, 0, 0);
+    }
 }
 
 void mark(const char *event, uint64_t ns)

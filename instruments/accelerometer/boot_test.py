@@ -28,7 +28,7 @@ def command(vm, name, **arguments):
 
 def boot(kernel, absent):
     path = Path("absent.log" if absent else "replay.log")
-    serial = "console=ttyAMA0 rdinit=/init panic=1 loglevel=8"
+    serial = "console=ttyAMA0 rdinit=/init panic=1 loglevel=4"
     if absent:
         serial += " test.no_accelerometer"
     args = ["qemu-system-arm", "-M", "virt", "-cpu", "cortex-a15", "-m", "256M",
@@ -63,7 +63,7 @@ def boot(kernel, absent):
 
 def log(path):
     text = path.read_text(errors="replace") if path.exists() else ""
-    if any(error in text for error in ["Kernel panic", "Oops:", "commit_failed", "mount_failed"]):
+    if any(error in text for error in ["Kernel panic", "Oops:", "clock_failed", "division_fault", "commit_failed", "mount_failed"]):
         raise RuntimeError("guest error")
     return text
 
@@ -89,7 +89,7 @@ def capture(vm, start, path):
         deadline = time.monotonic() + (10 if pose == "a1" else 4)
         while time.monotonic() < deadline:
             serial = log(path)
-            if "accel first_commit_ns" in serial or time.monotonic() + 7 > deadline:
+            if "accel first_commit_ns" in serial:
                 command(vm, "screendump", filename=str(output.resolve()))
                 actual = output.read_bytes()
                 if actual == expected:

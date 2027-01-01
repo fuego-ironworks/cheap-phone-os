@@ -14,6 +14,11 @@ __attribute__((noreturn)) void _start(void)
             sleep_ms(1000);
     }
 
+    if (!start) {
+        mark("clock_failed", 0);
+        for (;;)
+            sleep_ms(1000);
+    }
     int warned_screen = 0, warned_sensor = 0, waiting = 0;
     for (;;) {
         if (fd < 0) {
@@ -31,10 +36,8 @@ __attribute__((noreturn)) void _start(void)
             sleep_ms(10);
             continue;
         }
-        if (!panel) {
+        if (!panel)
             panel = now_ns();
-            mark("screen_open_ns", panel);
-        }
 
         struct sample s;
         long n = fd < 0 ? -11 : os_read(fd, &s, sizeof s);
