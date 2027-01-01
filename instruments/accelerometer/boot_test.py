@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import statistics
 import subprocess
 import sys
 import time
@@ -26,8 +27,10 @@ def command(vm, name, **arguments):
             return response["return"]
 
 
-def boot(kernel, absent):
-    path = Path("absent.log" if absent else "replay.log")
+def boot(kernel, trial):
+    absent = trial == 0
+    path = Path("absent.log" if absent else f"replay-{trial}.log")
+    path.unlink(missing_ok=True)
     serial = "console=ttyAMA0 rdinit=/init panic=1 loglevel=4"
     if absent:
         serial += " test.no_accelerometer"
@@ -44,7 +47,7 @@ def boot(kernel, absent):
             if absent:
                 wait_for_missing(vm, path)
             else:
-                capture(vm, start, path)
+                return capture(vm, start, path, trial == 1)
         except Exception:
             if vm.poll() is None:
                 for diagnostic in ("info registers", "info qtree"):
@@ -82,8 +85,9 @@ def wait_for_missing(vm, path):
     raise RuntimeError("missing sensor diagnostic absent")
 
 
-def capture(vm, start, path):
-    for pose in ("a1", "flat", "expired", "tilted"):
+def capture(vm, start, path, check_motion):
+    poses = ("a1", "flat", "expired", "tilted") if check_motion else ("a1",)
+    for pose in poses:
         expected = Path(pose + ".ppm").read_bytes()
         output = Path("guest-" + pose + ".ppm")
         deadline = time.monotonic() + (10 if pose == "a1" else 4)
@@ -94,23 +98,36 @@ def capture(vm, start, path):
                 actual = output.read_bytes()
                 if actual == expected:
                     elapsed = time.monotonic_ns() - start
+                    if pose == "a1":
+                        first_ns = elapsed
                     print(f"QEMU virtual scanout {pose} matches all pixels "
                           f"host_observation_ns={elapsed} sha256={hashlib.sha256(actual).hexdigest()}")
                     break
-            time.sleep(.025)
+            time.sleep(.005 if pose == "a1" else .025)
         else:
             raise RuntimeError("missing virtual scanout: " + pose)
     deadline = time.monotonic() + 1
-    while "accel recovered_ns" not in log(path) and time.monotonic() < deadline:
+    while check_motion and "accel recovered_ns" not in log(path) and time.monotonic() < deadline:
         time.sleep(.01)
     times = dict(re.findall(r"accel (\w+_ns) (\d+)", log(path)))
-    order = ["pid1_ns", "buffers_ns", "sample_ns", "first_commit_ns", "expired_ns", "recovered_ns"]
+    order = ["pid1_ns", "buffers_ns", "sample_ns", "first_commit_ns"]
+    if check_motion:
+        order += ["expired_ns", "recovered_ns"]
     values = [int(times[event]) for event in order]
     if values != sorted(values) or values[0] <= 0:
         raise RuntimeError(times)
-    print("QEMU only, guest PID 1 to first KMS commit (ns)", values[3] - values[0])
+    return first_ns, values[3], values[3] - values[0]
 
 
 if __name__ == "__main__":
-    boot(sys.argv[1], False)
-    boot(sys.argv[1], True)
+    rows = [boot(sys.argv[1], trial) for trial in range(1, 11)]
+    boot(sys.argv[1], 0)
+    names = ["host_launch_to_verified_pixels_ns", "guest_boot_clock_at_commit_ns",
+             "guest_pid1_to_commit_ns"]
+    with Path("virtual-boot.tsv").open("w") as output:
+        print("trial", *names, sep="\t", file=output)
+        for i, row in enumerate(rows, 1):
+            print(i, *row, sep="\t", file=output)
+    for name, series in zip(names, zip(*rows)):
+        print("QEMU only", name, "n", len(series), "min", min(series),
+              "median", statistics.median(series), "max", max(series))

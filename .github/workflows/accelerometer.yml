@@ -62,7 +62,7 @@ jobs:
       - name: Boot with the recorded input, simulated tilt, and missing sensor
         run: |
           cd _/out/accelerometer
-          timeout 45s python3 -u ../../../instruments/accelerometer/boot_test.py ../virt/zImage
+          timeout 90s python3 -u ../../../instruments/accelerometer/boot_test.py ../virt/zImage
       - name: Save non-flashable instrument and test evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -73,8 +73,9 @@ jobs:
             _/out/accelerometer/SHA256SUMS
             _/out/accelerometer/root/init
             _/out/accelerometer/*.log
+            _/out/accelerometer/virtual-boot.tsv
             _/out/accelerometer/guest-*.ppm
-          if-no-files-found: warn
+          if-no-files-found: error
 
   donor:
     name: SharkL3 sensor driver experiment
@@ -97,8 +98,10 @@ jobs:
       - name: Compare schedules and build the experimental ARM driver
         run: |
           python3 kernel/experiments/accelerometer/test_slots.py _/experiment/drivers/iio/sprd_hub/shub_core.c
+          git -C _/experiment init -q
           for change in kernel/patches/miro-stage0/*.patch kernel/experiments/accelerometer/skip-empty-slots.patch; do
-            patch --batch --fuzz=0 -d _/experiment -p1 < "$change"
+            git -C _/experiment apply --check "$PWD/$change"
+            git -C _/experiment apply "$PWD/$change"
           done
           export CROSS_COMPILE="$PWD/_/toolchains/arm-linux-androideabi-4.9/bin/arm-linux-androideabi-"
           export HOSTLOADLIBES_dtc=-lyaml

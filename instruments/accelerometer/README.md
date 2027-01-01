@@ -83,8 +83,10 @@ Generated output goes under `_/out/accelerometer`.
   and virtio-gpu. Only the test kernel contains [virt_sensor.c](virt_sensor.c).
   The first pose replays the A1 receipt rounded to six decimal places.
   Two other poses and a signal dropout are synthetic. [boot_test.py](boot_test.py)
-  compares the virtual display with the host images and boots again with
-  the sensor absent. A KMS acknowledgment alone cannot pass this test.
+  checks the first virtual display image across ten fresh VM processes.
+  The first trial also compares the remaining poses and stale-screen output.
+  An eleventh boot omits the sensor. A KMS acknowledgment alone cannot pass
+  the test. Each run saves its timing series in `virtual-boot.tsv`.
 
 The guest clock begins in Linux. The host timer begins before launching QEMU
 and includes emulator startup, guest execution and screen capture. Neither
