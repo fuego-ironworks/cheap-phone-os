@@ -1,5 +1,20 @@
 /* Test-only QEMU virt map. Fixed scanout above the Linux memory limit. */
 #include <stdint.h>
+#include "../prelinux/platform.h"
+
+/* The generic ARMv7-A compiler uses libgcc division helpers. A zero divisor
+ * must halt this test rather than trying to raise a signal without libc. */
+int __aeabi_idiv0(int value)
+{
+    (void)value;
+    fatal();
+}
+
+long long __aeabi_ldiv0(long long value)
+{
+    (void)value;
+    fatal();
+}
 
 int __real_publish(unsigned *);
 void __real_replay(void);
