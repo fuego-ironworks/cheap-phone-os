@@ -1,0 +1,100 @@
+name: Minimal SharkL3 comparison
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/minimal-donor.yml'
+      - 'kernel/experiments/minimal/**'
+      - 'kernel/miro-a1-stage0.config'
+      - 'kernel/patches/miro-stage0/**'
+      - '_/sync-miro-stage0-toolchain'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [stage0, trimmed]
+    env:
+      DONOR: c4e610cd833c47f08969678fa58f9bfcb57bd3a5
+      ARCH: arm
+      KBUILD_BUILD_TIMESTAMP: '2024-01-01 00:00:00 +0000'
+      KBUILD_BUILD_USER: cheap-phone
+      KBUILD_BUILD_HOST: donor
+      KBUILD_BUILD_VERSION: '1'
+      VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Fetch the stage-0 sources and compiler
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get install -y bc bison flex libelf-dev libssl-dev libyaml-dev pkg-config
+          sh _/sync-miro-stage0-toolchain
+          mkdir -p _/donor _/out/donor _/receipt
+          curl --fail --location --retry 3 "https://codeload.github.com/MotorolaMobilityLLC/kernel-sprd/tar.gz/$DONOR" | tar -xz -C _/donor --strip-components=1
+          git -C _/donor init -q
+          for change in kernel/patches/miro-stage0/*.patch; do
+            git -C _/donor apply --check "$PWD/$change"
+            git -C _/donor apply "$PWD/$change"
+          done
+          git rev-parse HEAD > _/receipt/source
+          echo "$DONOR" >> _/receipt/source
+          git -C _/toolchains/arm-linux-androideabi-4.9 rev-parse HEAD >> _/receipt/source
+      - name: Resolve config and build ARM kernel
+        run: |
+          export CROSS_COMPILE="$PWD/_/toolchains/arm-linux-androideabi-4.9/bin/arm-linux-androideabi-"
+          export HOSTLOADLIBES_dtc=-lyaml
+          export KCFLAGS="-Wno-error=format -Wno-error=unused-variable"
+          out="$PWD/_/out/donor"
+          make -s -C _/donor O="$out" sprd_sharkl3_defconfig
+          set -- "$PWD/kernel/miro-a1-stage0.config"
+          if [ "$VARIANT" = trimmed ]; then
+            set -- "$@" "$PWD/kernel/experiments/minimal/trim.config"
+          fi
+          (cd _/donor && scripts/kconfig/merge_config.sh -m -O "$out" "$out/.config" "$@")
+          make -s -C _/donor O="$out" olddefconfig
+          cp "$out/.config" _/receipt/kernel.config
+          python3 kernel/experiments/minimal/compare.py "$VARIANT" _/receipt
+          make -s -C _/donor O="$out" -j"$(nproc)" zImage
+          cp "$out/.config" _/receipt/kernel.config
+          cp "$out/arch/arm/boot/zImage" _/receipt/
+          "${CROSS_COMPILE}size" "$out/vmlinux" | tee _/receipt/sections.txt
+          (cd _/receipt && sha256sum source kernel.config zImage sections.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: donor-${{ matrix.variant }}
+          path: _/receipt/
+          if-no-files-found: error
+
+  compare:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: donor-*
+          path: _/results
+      - name: Compare matching ARM builds
+        run: |
+          for result in _/results/donor-{stage0,trimmed}; do
+            (cd "$result" && sha256sum -c SHA256SUMS)
+          done
+          python3 kernel/experiments/minimal/compare.py compare _/results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sharkl3-size-comparison
+          path: _/results/*.tsv
+          if-no-files-found: error
