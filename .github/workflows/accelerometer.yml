@@ -27,18 +27,31 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends bc bison flex libssl-dev gcc-arm-linux-gnueabi linux-libc-dev-armel-cross libc6-dev-armel-cross cpio qemu-system-arm
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: kernel
         with:
           path: _/out/virt
-          key: linux-virt-arm-v1-${{ env.KERNEL }}-${{ hashFiles('instruments/accelerometer/virt.config') }}
+          key: linux-virt-arm-v1-${{ env.KERNEL }}-${{ hashFiles('instruments/accelerometer/virt.config', 'instruments/accelerometer/virt_sensor.c') }}
       - name: Build Linux 5.15.149 for QEMU virt only
         if: steps.kernel.outputs.cache-hit != 'true'
         run: |
           mkdir -p _/linux _/out/virt
           curl --fail --location --retry 3 "https://codeload.github.com/gregkh/linux/tar.gz/$KERNEL" | tar -xz -C _/linux --strip-components=1
+          cp instruments/accelerometer/virt_sensor.c _/linux/drivers/char/
+          echo 'obj-y += virt_sensor.o' >> _/linux/drivers/char/Makefile
           make -s -C _/linux KCONFIG_ALLCONFIG="$PWD/instruments/accelerometer/virt.config" allnoconfig
-          grep -E '^(CONFIG_(ARCH_VIRT|VFP|AEABI|BLK_DEV_INITRD|BINFMT_ELF|SERIAL_AMBA_PL011_CONSOLE|DRM_VIRTIO_GPU|VIRTIO_MMIO|DEVTMPFS))=y' _/linux/.config
+          for feature in ARCH_VIRT VFP AEABI BLK_DEV_INITRD BINFMT_ELF SERIAL_AMBA_PL011_CONSOLE DRM_VIRTIO_GPU VIRTIO_MMIO DEVTMPFS; do
+            grep -x "CONFIG_${feature}=y" _/linux/.config || { echo "Missing $feature"; exit 1; }
+          done
           make -s -C _/linux -j"$(nproc)" zImage
           cp _/linux/arch/arm/boot/zImage _/linux/.config _/out/virt/
           sha256sum _/out/virt/zImage
+      - uses: actions/cache/save@v4
+        if: steps.kernel.outputs.cache-hit != 'true'
+        with:
+          path: _/out/virt
+          key: ${{ steps.kernel.outputs.cache-primary-key }}
+      - name: Test the optional sensor hub change against the exact donor
+        run: |
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/MotorolaMobilityLLC/kernel-sprd/c4e610cd833c47f08969678fa58f9bfcb57bd3a5/drivers/iio/sprd_hub/shub_core.c > _/out/shub_core.c
+          python3 kernel/experiments/accelerometer/test_slots.py _/out/shub_core.c
