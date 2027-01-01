@@ -3,6 +3,7 @@
 Run in the output directory containing the initramfs and host oracle PPMs.
 Only the test kernel includes a replay device. The ramdisk has four native programs.
 """
+import csv
 import hashlib
 import json
 from pathlib import Path
@@ -28,13 +29,15 @@ def command(vm, name, **arguments):
 
 
 def boot(kernel, trial):
-    absent = trial == 0
-    headless = trial == -1
-    path = Path("no-display.log" if headless else "absent.log" if absent else f"replay-{trial}.log")
+    absent = trial == "no-sensor"
+    headless = trial == "no-display"
+    path = Path(f"replay-{trial}.log" if isinstance(trial, int) else f"{trial}.log")
     path.unlink(missing_ok=True)
     serial = "console=ttyAMA0 rdinit=/init panic=1 loglevel=4"
     if absent:
         serial += " test.no_accelerometer"
+    elif trial == "late-sensor":
+        serial += " test.late_accelerometer"
     args = ["qemu-system-arm", "-M", "virt", "-cpu", "cortex-a15", "-m", "256M",
             "-nic", "none", "-no-reboot", "-nodefaults", "-display", "none",
             "-global", "virtio-mmio.force-legacy=false",
@@ -47,18 +50,24 @@ def boot(kernel, trial):
         try:
             command(vm, "qmp_capabilities")
             print("input devices", command(vm, "query-mice"))
-            if headless:
-                check_no_display(vm, path)
-            elif absent:
-                wait_for_missing(vm, path)
-                exercise(vm, path, absent=True)
+            if headless or absent:
+                wait_for_control(vm, path, trial)
+                if absent:
+                    exercise(vm, path, absent=True)
+                result = None
             else:
-                return capture(vm, start, path, trial == 1)
+                result = capture(vm, start, path, trial == 1)
+            if vm.poll() is not None:
+                raise RuntimeError("guest exited during boot test")
         except Exception:
             if vm.poll() is None:
                 for diagnostic in ("info registers", "info qtree"):
-                    msg = command(vm, "human-monitor-command", **{"command-line": diagnostic})
-                    print(msg[:1400])
+                    try:
+                        msg = command(vm, "human-monitor-command", **{"command-line": diagnostic})
+                        print(msg[:1400])
+                    except Exception as error:
+                        print("monitor diagnostics unavailable", error)
+                        break
             raise
         finally:
             vm.terminate()
@@ -68,45 +77,64 @@ def boot(kernel, trial):
                 vm.kill()
             if path.exists():
                 print(path.read_text(errors="replace")[-5500:])
+    # Recheck the complete trace, including any events after the last poll.
+    serial = log(path)
+    if headless or absent:
+        if not control_ready(serial, trial):
+            raise RuntimeError(f"incomplete {trial} trace")
+    elif trial == "late-sensor":
+        check_late_sensor(serial)
+    return result
 
 
 def log(path):
     text = path.read_text(errors="replace") if path.exists() else ""
-    if any(error in text for error in ["Kernel panic", "Oops:", "clock_failed", "division_fault", "commit_failed", "mount_failed",
-                                      "spawn_failed", "exec_failed", "directory_failed",
-                                      "child_exited", "send_failed"]):
-        raise RuntimeError("guest error")
+    faults = ("Kernel panic", "Oops:", "clock_failed", "division_fault", "commit_failed",
+              "mount_failed", "spawn_failed", "exec_failed", "directory_failed",
+              "child_exited", "send_failed")
+    for line in text.splitlines():
+        if any(error in line for error in faults):
+            raise RuntimeError(f"{path}: {line}")
     return text
 
 
-def check_no_display(vm, path):
-    # Retain the replay sensor and both children. Only the video device is absent.
+def control_ready(serial, trial):
+    # The guest emits all three first-frame markers only after a successful
+    # presentation. Neither missing-device case can have even one of them.
+    forbidden = {"buffers_ns", "sample_ns", "first_commit_ns", "expired_ns", "recovered_ns"}
+    if trial == "no-display":
+        required = ("missing_screen", "files_ready_ns", "unshown_sample_ns")
+        forbidden.update(("missing_sensor", "waiting_for_sample_ns"))
+    else:
+        required = ("missing_sensor", "waiting_for_sample_ns", "input_ready_ns")
+        forbidden.add("unshown_sample_ns")
+    for event in re.findall(r"accel (\w+)", serial):
+        if event in forbidden:
+            raise RuntimeError(f"{trial}: unexpected {event}")
+    return all(re.search(rf"accel {event} [1-9]\d*\s", serial) for event in required)
+
+
+def wait_for_control(vm, path, trial):
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
-        serial = log(path)
-        if ("accel first_commit" in serial or "accel missing_sensor" in serial
-                or "accel buffers_ns" in serial or vm.poll() is not None):
-            raise RuntimeError("unexpected result without a video device")
-        if all(re.search("accel " + name + r" [0-9]+\s", serial)
-               for name in ("missing_screen", "files_ready_ns", "unshown_sample_ns")):
-            print("QEMU no display: sensor readable and Files loaded, no instrument commit")
+        if vm.poll() is not None:
+            raise RuntimeError(f"{trial}: guest exited")
+        if control_ready(log(path), trial):
             return
         time.sleep(.025)
-    raise RuntimeError("missing no-display evidence")
+    raise RuntimeError(f"incomplete {trial} trace")
 
 
-def wait_for_missing(vm, path):
-    deadline = time.monotonic() + 8
-    while time.monotonic() < deadline:
-        serial = log(path)
-        if "accel waiting_for_sample_ns" in serial and "accel input_ready_ns" in serial:
-            if ("accel missing_sensor" not in serial or "accel first_commit" in serial
-                    or vm.poll() is not None):
-                raise RuntimeError("absent sensor committed a reading or guest exited")
-            print("QEMU missing sensor: no initial commit")
-            return
-        time.sleep(.05)
-    raise RuntimeError("missing sensor diagnostic absent")
+def check_late_sensor(serial):
+    events = re.findall(r"accel (\w+) (\d+)", serial)
+    times = dict((k, int(v)) for k, v in events)
+    order = ["app_ns", "waiting_for_sample_ns", "buffers_ns", "sample_ns", "first_commit_ns"]
+    # buffers_ns is printed on commit but timestamps the earlier screen open.
+    if ([k for k, _ in events if k in order] != order or "missing_sensor" in times
+            or times["waiting_for_sample_ns"] - times["buffers_ns"] < 1_000_000_000
+            or times["sample_ns"] < times["app_ns"] + 1_500_000_000
+            or not times["waiting_for_sample_ns"] < times["sample_ns"] <= times["first_commit_ns"]):
+        raise RuntimeError(f"late-sensor: expected wait then fresh replay and commit, got {events}")
 
 
 def gesture(vm, x, y, end=None, *, contact):
@@ -150,10 +178,7 @@ def exercise(vm, path, absent=False):
     verify("welcome", 360, 367)
     verify("home-files", 350, 950, (350, 400))
     verify("home", 100, 500, (600, 500))
-    if absent:
-        if "accel first_commit" in log(path):
-            raise RuntimeError("absent sensor committed a reading")
-    else:
+    if not absent:
         verify("tilted", 360, 540)
     if log(path).count("accel files_pid ") != 1 or log(path).count("accel app_pid ") != 1:
         raise RuntimeError("expected one process per app")
@@ -205,17 +230,63 @@ def capture(vm, start, path, check_motion):
             ready - values[0])
 
 
-if __name__ == "__main__":
-    rows = [boot(sys.argv[1], trial) for trial in range(1, 11)]
-    boot(sys.argv[1], 0)
-    boot(sys.argv[1], -1)
+def scope(trial):
+    # A recorded vector acquires a new guest timestamp at read time. Neither
+    # clock observes either endpoint of the physical power-to-light interval.
+    return dict(execution="full-system", hardware="virtual", evidence="qemu-system",
+                boot="arm-virt-direct-linux",
+                sensor={"no-sensor": "absent", "late-sensor": "a1-replay-after-1500ms",
+                        1: "a1-replay+synthetic-motion"}.get(trial, "a1-replay"),
+                display="absent" if trial == "no-display" else "virtio-gpu",
+                a1_unmeasured="power-edge,firmware,sensor-startup,panel-power,backlight,visible-reading",
+                a1_power_to_reading_ns="UNKNOWN", a1_timing_error_ns="UNKNOWN",
+                a1_acceptance="NOT_VERIFIED")
+
+
+def save(path, rows):
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("w", newline="") as output:
+        writer = csv.DictWriter(output, fieldnames=rows[0], delimiter="\t", lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+    tmp.replace(path)
+
+
+def run(kernel):
+    timings = Path("virtual-boot.tsv")
+    attempts = Path("boot-attempts.tsv")
+    timings.unlink(missing_ok=True)
+    attempts.unlink(missing_ok=True)
+    print("QEMU direct Linux boot with replay and virtual display controls.")
+    print("A1 power edge, firmware, sensor startup, panel and backlight unmeasured."
+          " Physical time and timing error UNKNOWN.")
+    rows, records = [], []
+    for trial in (*range(1, 11), "no-sensor", "no-display", "late-sensor"):
+        record = dict(trial=trial, qemu_result="INCOMPLETE", error="", **scope(trial))
+        records.append(record)
+        save(attempts, records)
+        try:
+            row = boot(kernel, trial)
+        except Exception as error:
+            record.update(qemu_result="FAIL", error=" ".join(f"{type(error).__name__}: {error}".split()))
+            save(attempts, records)
+            raise
+        record.update(qemu_result="PASS")
+        save(attempts, records)
+        print("QEMU", trial, "PASS", record["sensor"], record["display"])
+        if isinstance(trial, int):
+            rows.append(row)
+
+    # Only the ten ordinary boots contribute to the timing distribution.
     names = ["host_launch_to_verified_pixels_ns", "guest_boot_clock_at_commit_ns",
              "guest_pid1_to_commit_ns", "guest_pid1_to_app_ns",
              "guest_pid1_to_files_ready_ns", "guest_pid1_to_input_ns", "guest_pid1_to_all_ns"]
-    with Path("virtual-boot.tsv").open("w") as output:
-        print("trial", *names, sep="\t", file=output)
-        for i, row in enumerate(rows, 1):
-            print(i, *row, sep="\t", file=output)
+    save(timings, [dict(trial=i, **dict(zip(names, row, strict=True)), **scope(i))
+                   for i, row in enumerate(rows, 1)])
     for name, series in zip(names, zip(*rows)):
         print("QEMU only", name, "n", len(series), "min", min(series),
               "median", statistics.median(series), "max", max(series))
+
+
+if __name__ == "__main__":
+    run(sys.argv[1])

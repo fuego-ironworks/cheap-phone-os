@@ -1,4 +1,4 @@
-name: Accelerometer cold start
+name: Accelerometer virtual boot
 on:
   pull_request:
     paths:
@@ -22,7 +22,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Test boot evidence and failure reporting
+        run: python3 -B instruments/accelerometer/test_boot.py
       - name: Build dependencies
         run: |
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
@@ -59,7 +62,7 @@ jobs:
         with:
           path: _/out/virt
           key: ${{ steps.kernel.outputs.cache-primary-key }}
-      - name: Boot with the recorded input, simulated tilt, and missing sensor
+      - name: Boot with replay, a missing sensor, a missing GPU and delayed input
         run: |
           cd _/out/accelerometer
           timeout 90s python3 -u ../../../instruments/accelerometer/boot_test.py ../virt/zImage
@@ -73,6 +76,7 @@ jobs:
             _/out/accelerometer/SHA256SUMS
             _/out/accelerometer/root/*
             _/out/accelerometer/*.log
+            _/out/accelerometer/boot-attempts.tsv
             _/out/accelerometer/virtual-boot.tsv
             _/out/accelerometer/guest-*.ppm
           if-no-files-found: error
@@ -87,6 +91,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Prepare original stage-0 compiler and isolated donor tree
         run: |
