@@ -1,7 +1,7 @@
 """Boot ARM Linux and sample the *virtual display* through the QEMU monitor.
 
 Run in the output directory containing the initramfs and host oracle PPMs.
-Only the test kernel includes a replay device. The ramdisk has one init ELF.
+Only the test kernel includes a replay device. The ramdisk has four native programs.
 """
 import hashlib
 import json
@@ -38,6 +38,7 @@ def boot(kernel, trial):
             "-nic", "none", "-no-reboot", "-nodefaults", "-display", "none",
             "-global", "virtio-mmio.force-legacy=false",
             "-device", "virtio-gpu-device,xres=720,yres=1280,edid=off",
+            "-device", "virtio-tablet-device",
             "-serial", "file:" + str(path), "-qmp", "stdio",
             "-kernel", kernel, "-initrd", "accelerometer.cpio.gz", "-append", serial]
     start = time.monotonic_ns()
@@ -46,6 +47,7 @@ def boot(kernel, trial):
             command(vm, "qmp_capabilities")
             if absent:
                 wait_for_missing(vm, path)
+                exercise(vm, path, absent=True)
             else:
                 return capture(vm, start, path, trial == 1)
         except Exception:
@@ -66,7 +68,9 @@ def boot(kernel, trial):
 
 def log(path):
     text = path.read_text(errors="replace") if path.exists() else ""
-    if any(error in text for error in ["Kernel panic", "Oops:", "clock_failed", "division_fault", "commit_failed", "mount_failed"]):
+    if any(error in text for error in ["Kernel panic", "Oops:", "clock_failed", "division_fault", "commit_failed", "mount_failed",
+                                      "spawn_failed", "exec_failed", "directory_failed",
+                                      "child_exited", "send_failed"]):
         raise RuntimeError("guest error")
     return text
 
@@ -83,6 +87,56 @@ def wait_for_missing(vm, path):
             return
         time.sleep(.05)
     raise RuntimeError("missing sensor diagnostic absent")
+
+
+def gesture(vm, x, y, end=None):
+    def position(a, b):
+        return [{"type": "abs", "data": {"axis": k, "value": round(v*32767/limit)}}
+                for k, v, limit in [("x", a, 719), ("y", b, 1279)]]
+
+    def button(pressed):
+        return {"type": "btn", "data": {"button": "left", "down": pressed}}
+
+    command(vm, "input-send-event", events=position(x, y) + [button(True)])
+    if end:
+        command(vm, "input-send-event", events=position(*end))
+    command(vm, "input-send-event", events=[button(False)])
+
+
+def exercise(vm, path, absent=False):
+    def verify(view, *touch):
+        expected = Path(view + ".ppm").read_bytes()
+        output = Path("guest-" + view + ".ppm")
+        gesture(vm, *touch)
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            log(path)
+            command(vm, "screendump", filename=str(output.resolve()))
+            if output.read_bytes() == expected:
+                print("QEMU gesture verified", view)
+                return
+            time.sleep(.02)
+        raise RuntimeError("gesture failed to display " + view)
+
+    if "accel input_ready_ns" not in log(path) or "accel home_ns" in log(path):
+        raise RuntimeError("touch missing or Home launched prematurely")
+    verify("home", 350, 950, (350, 400))
+    verify("home-files", 600, 500, (100, 500))
+    verify("files", 360, 540)
+    verify("notes", 360, 266)
+    verify("level", 360, 266)
+    verify("notes", 630, 1225)
+    verify("files", 350, 400, (350, 950))
+    verify("welcome", 360, 367)
+    verify("home-files", 350, 950, (350, 400))
+    verify("home", 100, 500, (600, 500))
+    if absent:
+        if "accel first_commit" in log(path):
+            raise RuntimeError("absent sensor committed a reading")
+    else:
+        verify("tilted", 360, 540)
+    if log(path).count("accel files_pid ") != 1 or log(path).count("accel app_pid ") != 1:
+        raise RuntimeError("expected one process per app")
 
 
 def capture(vm, start, path, check_motion):
@@ -106,24 +160,37 @@ def capture(vm, start, path, check_motion):
             time.sleep(.005 if pose == "a1" else .025)
         else:
             raise RuntimeError("missing virtual scanout: " + pose)
-    deadline = time.monotonic() + 1
-    while check_motion and "accel recovered_ns" not in log(path) and time.monotonic() < deadline:
-        time.sleep(.01)
-    times = dict(re.findall(r"accel (\w+_ns) (\d+)", log(path)))
-    order = ["pid1_ns", "buffers_ns", "sample_ns", "first_commit_ns"]
+    deadline = time.monotonic() + 2
+    required = ["input_ready_ns", "files_ready_ns"]
+    if check_motion:
+        required.append("recovered_ns")
+    while not all(re.search(r"accel " + event + r" [0-9]+\s", log(path))
+                  for event in required) and time.monotonic() < deadline:
+        time.sleep(.005)
+    times = {k: int(v) for k, v in re.findall(r"accel (\w+) (\d+)", log(path))}
+    order = ["pid1_ns", "app_ns", "buffers_ns", "sample_ns", "first_commit_ns"]
     if check_motion:
         order += ["expired_ns", "recovered_ns"]
-    values = [int(times[event]) for event in order]
-    if values != sorted(values) or values[0] <= 0:
+    values = [times[event] for event in order]
+    if (values != sorted(values) or values[0] <= 0
+            or not 1 < times["app_pid"] < times["files_pid"]
+            or not values[0] <= times["files_ns"] <= times["files_ready_ns"]
+            or not values[0] <= times["input_ready_ns"]):
         raise RuntimeError(times)
-    return first_ns, values[3], values[3] - values[0]
+    if check_motion:
+        exercise(vm, path)
+    ready = max(values[4], times["files_ready_ns"], times["input_ready_ns"])
+    return (first_ns, values[4], values[4] - values[0], values[1] - values[0],
+            times["files_ready_ns"] - values[0], times["input_ready_ns"] - values[0],
+            ready - values[0])
 
 
 if __name__ == "__main__":
     rows = [boot(sys.argv[1], trial) for trial in range(1, 11)]
     boot(sys.argv[1], 0)
     names = ["host_launch_to_verified_pixels_ns", "guest_boot_clock_at_commit_ns",
-             "guest_pid1_to_commit_ns"]
+             "guest_pid1_to_commit_ns", "guest_pid1_to_app_ns",
+             "guest_pid1_to_files_ready_ns", "guest_pid1_to_input_ns", "guest_pid1_to_all_ns"]
     with Path("virtual-boot.tsv").open("w") as output:
         print("trial", *names, sep="\t", file=output)
         for i, row in enumerate(rows, 1):

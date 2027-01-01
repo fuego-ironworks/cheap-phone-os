@@ -71,7 +71,7 @@ jobs:
           path: |
             _/out/accelerometer/accelerometer.cpio.gz
             _/out/accelerometer/SHA256SUMS
-            _/out/accelerometer/root/init
+            _/out/accelerometer/root/*
             _/out/accelerometer/*.log
             _/out/accelerometer/virtual-boot.tsv
             _/out/accelerometer/guest-*.ppm

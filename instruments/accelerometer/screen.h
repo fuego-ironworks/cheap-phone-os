@@ -12,6 +12,7 @@ struct surface {
 };
 
 int screen_open(void);
+void screen_close(void);
 struct surface screen_back(void);
 int screen_present(void);
 
