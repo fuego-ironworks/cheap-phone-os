@@ -14,7 +14,7 @@ __attribute__((noreturn)) void _start(void)
             sleep_ms(1000);
     }
 
-    int warned_screen = 0, warned_sensor = 0;
+    int warned_screen = 0, warned_sensor = 0, waiting = 0;
     for (;;) {
         if (fd < 0) {
             fd = (int)os_open("/dev/accelerometer", 04000); /* O_RDONLY | O_NONBLOCK */
@@ -31,8 +31,10 @@ __attribute__((noreturn)) void _start(void)
             sleep_ms(10);
             continue;
         }
-        if (!panel)
+        if (!panel) {
             panel = now_ns();
+            mark("screen_open_ns", panel);
+        }
 
         struct sample s;
         long n = fd < 0 ? -11 : os_read(fd, &s, sizeof s);
@@ -41,6 +43,10 @@ __attribute__((noreturn)) void _start(void)
             fd = -1;
         }
         enum action result = update(&state, n == (long)sizeof s ? &s : 0);
+        if (result == WAITING && first && !waiting && now_ns() - panel >= 1000000000u) {
+            mark("waiting_for_sample_ns", now_ns());
+            waiting = 1;
+        }
         if (result == PRESENTED && first) {
             uint64_t commit = now_ns();
             /* Hold serial output until after the first successful modeset. */
@@ -59,6 +65,8 @@ __attribute__((noreturn)) void _start(void)
             mark("commit_failed", now_ns());
             sleep_ms(20);
         }
-        sleep_ms(fd < 0 ? 10 : 1);
+        /* The first sample incurs no sleep. The source returns the latest
+         * value, so rendering can never accumulate a queue of old frames. */
+        sleep_ms(fd < 0 ? 10 : 5);
     }
 }

@@ -66,7 +66,8 @@ static void write_whole(char *text, unsigned value)
 #include "drawing.inc"
 
 int instrument_update(unsigned *pixels, unsigned width, unsigned height, unsigned stride,
-                      float x, float y, float z, const unsigned *visible, unsigned *candidate)
+                      float x, float y, float z, int reuse_title,
+                      const unsigned *visible, unsigned *candidate)
 {
     if (!pixels || (uintptr_t)pixels % sizeof(unsigned) ||
         width != 720 || height != 1280 || stride < width ||
@@ -103,5 +104,5 @@ int instrument_draw(unsigned *pixels, unsigned width, unsigned height, unsigned 
                     float x, float y, float z)
 {
     unsigned candidate;
-    return instrument_update(pixels, width, height, stride, x, y, z, NULL, &candidate);
+    return instrument_update(pixels, width, height, stride, x, y, z, 0, NULL, &candidate);
 }

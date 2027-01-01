@@ -28,7 +28,7 @@ def command(vm, name, **arguments):
 
 def boot(kernel, absent):
     path = Path("absent.log" if absent else "replay.log")
-    serial = "console=ttyAMA0 rdinit=/init panic=1 loglevel=6"
+    serial = "console=ttyAMA0 rdinit=/init panic=1 loglevel=8"
     if absent:
         serial += " test.no_accelerometer"
     args = ["qemu-system-arm", "-M", "virt", "-cpu", "cortex-a15", "-m", "256M",
@@ -45,6 +45,12 @@ def boot(kernel, absent):
                 wait_for_missing(vm, path)
             else:
                 capture(vm, start, path)
+        except Exception:
+            if vm.poll() is None:
+                for diagnostic in ("info registers", "info qtree"):
+                    msg = command(vm, "human-monitor-command", **{"command-line": diagnostic})
+                    print(msg[:1400])
+            raise
         finally:
             vm.terminate()
             try:
@@ -52,7 +58,7 @@ def boot(kernel, absent):
             except subprocess.TimeoutExpired:
                 vm.kill()
             if path.exists():
-                print(path.read_text(errors="replace")[-3000:])
+                print(path.read_text(errors="replace")[-5500:])
 
 
 def log(path):
@@ -65,9 +71,10 @@ def log(path):
 def wait_for_missing(vm, path):
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
-        if "accel missing_sensor" in log(path):
-            time.sleep(1.2)
-            if "accel first_commit" in log(path) or vm.poll() is not None:
+        serial = log(path)
+        if "accel waiting_for_sample_ns" in serial:
+            if ("accel missing_sensor" not in serial or "accel first_commit" in serial
+                    or vm.poll() is not None):
                 raise RuntimeError("absent sensor committed a reading or guest exited")
             print("QEMU missing sensor: no initial commit")
             return
@@ -82,7 +89,7 @@ def capture(vm, start, path):
         deadline = time.monotonic() + (10 if pose == "a1" else 4)
         while time.monotonic() < deadline:
             serial = log(path)
-            if "accel first_commit_ns" in serial:
+            if "accel first_commit_ns" in serial or time.monotonic() + 7 > deadline:
                 command(vm, "screendump", filename=str(output.resolve()))
                 actual = output.read_bytes()
                 if actual == expected:
@@ -93,6 +100,9 @@ def capture(vm, start, path):
             time.sleep(.025)
         else:
             raise RuntimeError("missing virtual scanout: " + pose)
+    deadline = time.monotonic() + 1
+    while "accel recovered_ns" not in log(path) and time.monotonic() < deadline:
+        time.sleep(.01)
     times = dict(re.findall(r"accel (\w+_ns) (\d+)", log(path)))
     order = ["pid1_ns", "buffers_ns", "sample_ns", "first_commit_ns", "expired_ns", "recovered_ns"]
     values = [int(times[event]) for event in order]

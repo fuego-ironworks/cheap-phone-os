@@ -88,7 +88,9 @@ int main(void)
         draw_screen(&stock);
         stock_ns[i] = now_ns() - t;
         t = now_ns();
-        CHECK(instrument_draw(port + 1, width, height, stride, sample.x, sample.y, sample.z));
+        unsigned candidate;
+        CHECK(instrument_update(port + 1, width, height, stride, sample.x, sample.y, sample.z,
+                                i > 0, NULL, &candidate) == DRAWN);
         port_ns[i] = now_ns() - t;
         if (memcmp(original, port, sizeof(port))) {
             fprintf(stderr, "Pixel mismatch on frame %d\n", i);

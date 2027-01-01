@@ -76,6 +76,9 @@ int mount_devices(void)
     const char fs[] = "devtmpfs";
     long result = invoke(__NR_mount, (long)fs, (long)"/dev", (long)fs, 2, 0, 0);
     console = os_open("/dev/console", 1 | 0400); /* O_WRONLY | O_NOCTTY */
+    if (console < 0)
+        console = 1; /* inherit initial kernel console when available */
+    mark("devtmpfs_ns", now_ns());
     return result == 0;
 }
 

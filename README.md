@@ -2,6 +2,14 @@
 
 A working root for a cheap-phone Android operating system based on the Android Open Source Project.
 
+## First reference application
+
+[Accelerometer](instruments/accelerometer/README.md) boots directly as the
+first Linux process. The MIRO A1 target is a fresh, correct measurement on
+the lit display within one second of pressing power from off. The virtual
+test boots a generic ARM kernel with replayed input and checks the actual
+virtual display. Physical A1 timing remains unknown.
+
 ## Upstream
 
 Canonical source:

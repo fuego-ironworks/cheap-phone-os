@@ -25,7 +25,7 @@ jobs:
           persist-credentials: false
       - name: Build dependencies
         run: |
-          sudo apt-get update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
           sudo apt-get install -y --no-install-recommends bc bison flex libssl-dev gcc-arm-linux-gnueabi linux-libc-dev-armel-cross libc6-dev-armel-cross cpio qemu-system-arm
       - uses: actions/checkout@v4
         with:
@@ -59,10 +59,6 @@ jobs:
         with:
           path: _/out/virt
           key: ${{ steps.kernel.outputs.cache-primary-key }}
-      - name: Test the optional sensor hub change against the exact donor
-        run: |
-          curl --fail --location --retry 3 https://raw.githubusercontent.com/MotorolaMobilityLLC/kernel-sprd/c4e610cd833c47f08969678fa58f9bfcb57bd3a5/drivers/iio/sprd_hub/shub_core.c > _/out/shub_core.c
-          python3 kernel/experiments/accelerometer/test_slots.py _/out/shub_core.c
       - name: Boot with the recorded input, simulated tilt, and missing sensor
         run: |
           cd _/out/accelerometer
@@ -79,3 +75,39 @@ jobs:
             _/out/accelerometer/*.log
             _/out/accelerometer/guest-*.ppm
           if-no-files-found: warn
+
+  donor:
+    name: SharkL3 sensor driver experiment
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    env:
+      DONOR: c4e610cd833c47f08969678fa58f9bfcb57bd3a5
+      ARCH: arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare original stage-0 compiler and isolated donor tree
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
+          sudo apt-get install -y bc bison flex libelf-dev libssl-dev libyaml-dev make pkg-config
+          sh _/sync-miro-stage0-toolchain
+          mkdir -p _/experiment _/out/hub
+          curl --fail --location --retry 3 "https://codeload.github.com/MotorolaMobilityLLC/kernel-sprd/tar.gz/$DONOR" | tar -xz -C _/experiment --strip-components=1
+      - name: Compare schedules and build the experimental ARM driver
+        run: |
+          python3 kernel/experiments/accelerometer/test_slots.py _/experiment/drivers/iio/sprd_hub/shub_core.c
+          for change in kernel/patches/miro-stage0/*.patch kernel/experiments/accelerometer/skip-empty-slots.patch; do
+            patch --batch --fuzz=0 -d _/experiment -p1 < "$change"
+          done
+          export CROSS_COMPILE="$PWD/_/toolchains/arm-linux-androideabi-4.9/bin/arm-linux-androideabi-"
+          export HOSTLOADLIBES_dtc=-lyaml
+          export KCFLAGS="-Wno-error=format -Wno-error=unused-variable"
+          out="$PWD/_/out/hub"
+          make -s -C _/experiment O="$out" sprd_sharkl3_defconfig
+          (cd _/experiment && scripts/kconfig/merge_config.sh -m -O "$out" "$out/.config" ../../kernel/miro-a1-stage0.config)
+          make -s -C _/experiment O="$out" olddefconfig
+          grep -x 'CONFIG_SPRD_SENSOR_HUB=y' "$out/.config"
+          make -s -C _/experiment O="$out" -j"$(nproc)" drivers/iio/sprd_hub/shub_core.o
+          file "$out/drivers/iio/sprd_hub/shub_core.o"
+          sha256sum "$out/drivers/iio/sprd_hub/shub_core.o"

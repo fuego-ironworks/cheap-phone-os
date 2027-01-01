@@ -73,6 +73,16 @@ def prepare(source, output):
     (output / "drawing.inc").write_text(drawing, encoding="utf-8")
     layout = (section("    const uint32_t background", "    if (!android_accelerometer_is_available") +
               section("    /*\n     * Treat the three reading fields", "    (void)ANativeWindow_unlockAndPost"))
+    # The title stays unchanged on a previously painted KMS buffer. Clear
+    # all three complete reading rows, including the widest text and bars.
+    layout = layout.replace("    clear_buffer(&buffer, background);",
+                            "    if (!reuse_title) clear_buffer(&buffer, background);")
+    title = layout[layout.index("    draw_text_centered"):layout.index("    int32_t readings_top")]
+    layout = layout.replace(title, "    if (!reuse_title) {\n" + title + "    }\n")
+    row = "        int32_t text_y = readings_top + axis * reading_stride;"
+    layout = layout.replace(row, row + """
+        if (reuse_title)
+            fill_rect(&buffer, 0, text_y, buffer.width, 9 * text_scale + bar_height, background);""")
     (output / "layout.inc").write_text(layout, encoding="utf-8")
 
 

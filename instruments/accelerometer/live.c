@@ -18,13 +18,15 @@ enum action update(struct live *state, const struct sample *sample)
         int result = instrument_update(back.pixels, 720, 1280, back.stride,
             sample->micro[0] / 1000000.0f, sample->micro[1] / 1000000.0f,
             sample->micro[2] / 1000000.0f,
-            state->visible ? &state->code : 0, &candidate);
+            state->painted == 2, state->visible ? &state->code : 0, &candidate);
         now = now_ns();
         if (result != REJECTED && current(sample->boottime_ns, now)) {
             if (result == DRAWN && !screen_present()) {
-                state->visible = 0;
+                state->painted = state->visible = 0;
                 return DISPLAY_FAILED;
             }
+            if (result == DRAWN && state->painted < 2)
+                ++state->painted;
             state->code = candidate;
             state->visible = 1;
             state->last_ns = sample->boottime_ns;
@@ -33,7 +35,7 @@ enum action update(struct live *state, const struct sample *sample)
     }
     /* A stalled or faulty source cannot leave a frozen reading on screen. */
     if (state->visible && !current(state->last_ns, now)) {
-        state->visible = 0;
+        state->painted = state->visible = 0;
         for (unsigned y = 0; y < 1280; ++y)
             for (unsigned x = 0; x < 720; ++x)
                 back.pixels[y * back.stride + x] = 0xff181818;

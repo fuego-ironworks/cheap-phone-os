@@ -10,9 +10,11 @@ int instrument_draw(unsigned *pixels, unsigned width, unsigned height, unsigned 
                     float x, float y, float z);
 
 /* Repeated compact readings advance freshness without repainting. Never
- * promote candidate to visible until screen_present has succeeded. */
+ * promote candidate to visible until screen_present has succeeded.
+ * reuse_title requires a back buffer previously fully painted by this layout. */
 enum { REJECTED, DRAWN, UNCHANGED };
 int instrument_update(unsigned *pixels, unsigned width, unsigned height, unsigned stride,
-                      float x, float y, float z, const unsigned *visible, unsigned *candidate);
+                      float x, float y, float z, int reuse_title,
+                      const unsigned *visible, unsigned *candidate);
 
 #endif

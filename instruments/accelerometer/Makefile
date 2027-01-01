@@ -25,7 +25,8 @@ ramdisk: prepare
 	mkdir -p "$(out)/root/dev"
 	$(CROSS_COMPILE)gcc $(arm) $(addprefix $(src)/,init.c sys.c live.c instrument.c screen.c) -lgcc -o "$(out)/root/init"
 	$(CROSS_COMPILE)readelf -h -l "$(out)/root/init"
-	test -z "$$($(CROSS_COMPILE)nm -u "$(out)/root/init")"
+	$(CROSS_COMPILE)nm -u "$(out)/root/init" > "$(out)/undefined"
+	test ! -s "$(out)/undefined"
 	cd "$(out)/root" && chmod 0755 init && touch -d @0 dev init && \
 	    printf '%s\n' dev init | cpio -o -H newc --owner=0:0 --reproducible > ../initramfs.cpio
 	cd "$(out)" && gzip -9nc initramfs.cpio > accelerometer.cpio.gz && \
