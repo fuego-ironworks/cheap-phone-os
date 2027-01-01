@@ -1,0 +1,44 @@
+name: Pre-Linux ARM instrument
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/prelinux.yml'
+      - 'kernel/experiments/prelinux/**'
+      - 'instruments/accelerometer/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prelinux:
+    name: ARM without Linux and QEMU ramfb pixels
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Ashtray-Archer/utilities-android-phone-user
+          ref: 3d3422f69166074a89d23e3bfb229cd31e91010e
+          path: _/accelerometer-source
+          persist-credentials: false
+      - name: Install cross compiler and emulator
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
+          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi libc6-dev-armel-cross qemu-system-arm qemu-system-data seabios
+      - name: Compare missing, replayed, expired, recovered and final frames
+        run: make -f kernel/experiments/prelinux/Makefile all
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prelinux-virt-only
+          path: |
+            _/out/prelinux/prelinux.elf
+            _/out/prelinux/segments
+            _/out/prelinux/virt-*.ppm
+            _/out/prelinux/host-*.ppm
+          if-no-files-found: warn
