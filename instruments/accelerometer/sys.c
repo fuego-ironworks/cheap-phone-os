@@ -122,3 +122,20 @@ void mark(const char *event, uint64_t ns)
         sent += done;
     }
 }
+
+/* libgcc's default division trap tries to call libc raise(). PID 1 must
+ * remain alive even if a future change introduces a zero denominator. */
+__attribute__((noreturn)) int __aeabi_idiv0(int unused)
+{
+    (void)unused;
+    static const char error[] = "accel division_fault\n";
+    invoke(__NR_write, console, (long)error, sizeof(error) - 1, 0, 0, 0);
+    for (;;)
+        invoke(__NR_pause, 0, 0, 0, 0, 0, 0);
+}
+
+__attribute__((noreturn)) long long __aeabi_ldiv0(long long unused)
+{
+    (void)unused;
+    __aeabi_idiv0(0);
+}
