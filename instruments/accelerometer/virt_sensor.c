@@ -4,6 +4,7 @@
 #include <linux/init.h>
 #include <linux/miscdevice.h>
 #include <linux/ktime.h>
+#include <linux/printk.h>
 #include <linux/timekeeping.h>
 #include <linux/uaccess.h>
 
@@ -14,6 +15,16 @@ static int __init unplug(char *unused)
     return 1;
 }
 __setup("test.no_accelerometer", unplug);
+
+/* Fault injection only. Keep the node openable but withhold data past the
+ * instrument's one-second diagnostic. This is not an A1 startup estimate. */
+static bool late;
+static int __init delay_first_sample(char *unused)
+{
+    late = true;
+    return 1;
+}
+__setup("test.late_accelerometer", delay_first_sample);
 
 static ssize_t replay(struct file *file, char __user *out, size_t size, loff_t *pos)
 {
@@ -30,12 +41,20 @@ static ssize_t replay(struct file *file, char __user *out, size_t size, loff_t *
 
     if (size < sizeof(sample))
         return -EINVAL;
-    if (!start)
+    if (!start) {
         start = now;
+        if (late)
+            pr_info("accel first_read_ns %llu\n", start);
+    }
     if (now - last < 5000000ULL)
         return -EAGAIN;
     last = now;
     age = now - start;
+    if (late) {
+        if (age < 1500000000ULL)
+            return -EAGAIN;
+        age -= 1500000000ULL;
+    }
     if (age >= 2000000000ULL && age < 4000000000ULL) {
         sample.micro[0] = sample.micro[1] = 0;
         sample.micro[2] = 9806650;

@@ -126,9 +126,24 @@ Generated output goes under `_/out/accelerometer`.
   byte. A twelfth boot removes the virtual GPU but keeps the sensor. The
   instrument must read and discard a fresh record while waiting for the
   display. Files must still load, and there must be no instrument commit.
-  The ten normal boots supply the timing series in `virtual-boot.tsv`.
+  A thirteenth boot keeps the sensor openable but withholds data for 1.5 s
+  from its first read. The test kernel logs `first_read_ns` so display
+  setup does not count toward that delay. This crosses the one-second waiting
+  diagnostic. The test requires the wait, a later fresh replay, the first
+  commit and matching virtual pixels. The delay is a test input only.
 
-The last column measures from PID 1 to the **last** of three milestones in
+## Reading the boot results
+
+`boot-attempts.tsv` records each attempted boot before QEMU starts. An
+interruption leaves `INCOMPLETE`. An exception records `FAIL` with the
+diagnostic and stops the run. A missing device can pass its own control
+only when the guest behaves as expected. For example, `unshown_sample_ns`
+is required without a GPU. The guest emits `sample_ns` only after successful
+presentation, so that event fails either missing-device control.
+
+The test removes any previous `virtual-boot.tsv` before starting. It publishes
+a new table of ten normal boots only after all thirteen boots pass. In that
+table, `guest_pid1_to_all_ns` measures from PID 1 to the **last** of three milestones in
 the guest. Those are the first valid instrument commit, Files completing
 its initial directory read, and init opening a recognized input device.
 It excludes on-demand Home startup and subsequent app switching. The
@@ -140,7 +155,13 @@ The guest clock begins in Linux. The host timer begins before launching QEMU
 and includes emulator startup, guest execution and screen capture. Neither
 clock includes a physical A1 power controller, boot ROM, firmware, sensor
 or panel. Never subtract an emulator timing from the one-second physical
-budget.
+budget. Both tables identify the sensor and display fixtures and list the
+physical stages left out. The recorded A1 vector gets a new timestamp when
+the test kernel serves it. A fresh guest timestamp cannot establish how
+long a real sensor takes to become ready. Physical acceptance stays
+`NOT_VERIFIED`. Elapsed time on the A1 and the error of using VM time to
+predict it are both `UNKNOWN`. Repeating a virtual boot measures variation
+in the VM. It cannot tell us the size or even the sign of that error.
 
 ## What remains on the phone
 
