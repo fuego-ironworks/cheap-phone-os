@@ -25,5 +25,5 @@ firmware: prepare
 	$(CROSS_COMPILE)gcc $(common) $(arm) -T $(src)/virt.ld $(src)/start.S \
 	    $(src)/replay.c $(src)/virt.c $(sources) -lgcc -o $(out)/prelinux.elf
 	cd $(out) && $(CROSS_COMPILE)nm -u prelinux.elf > undefined && test ! -s undefined
-	cd $(out) && $(CROSS_COMPILE)readelf -l prelinux.elf > segments && ! grep -E 'INTERP|DYNAMIC' segments
+	cd $(out) && $(CROSS_COMPILE)readelf -l prelinux.elf > segments && ! grep -E 'INTERP|DYNAMIC|RWE' segments
 	cd $(out) && $(CROSS_COMPILE)size prelinux.elf && sha256sum prelinux.elf

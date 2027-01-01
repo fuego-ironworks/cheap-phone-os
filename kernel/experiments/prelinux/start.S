@@ -22,4 +22,17 @@ _start:
     bl replay
 2:  wfi
     b 2b
+/* GCC may lower aggregate initialization to memset even in freestanding
+ * mode. Keep r0 unchanged as required by the C ABI. */
+.text
+.global memset
+.type memset, %function
+memset:
+    mov r3, r0
+1:  cmp r2, #0
+    bxeq lr
+    strb r1, [r3], #1
+    sub r2, r2, #1
+    b 1b
+.size memset, . - memset
 .section .note.GNU-stack, "", %progbits
