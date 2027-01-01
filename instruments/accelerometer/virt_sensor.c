@@ -4,6 +4,7 @@
 #include <linux/init.h>
 #include <linux/miscdevice.h>
 #include <linux/ktime.h>
+#include <linux/printk.h>
 #include <linux/timekeeping.h>
 #include <linux/uaccess.h>
 
@@ -40,8 +41,11 @@ static ssize_t replay(struct file *file, char __user *out, size_t size, loff_t *
 
     if (size < sizeof(sample))
         return -EINVAL;
-    if (!start)
+    if (!start) {
         start = now;
+        if (late)
+            pr_info("accel first_read_ns %llu\n", start);
+    }
     if (now - last < 5000000ULL)
         return -EAGAIN;
     last = now;

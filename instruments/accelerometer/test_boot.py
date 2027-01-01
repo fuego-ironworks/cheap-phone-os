@@ -28,12 +28,17 @@ class Controls(unittest.TestCase):
             for event in ("sample_ns", "buffers_ns", "first_commit_ns", "expired_ns", "recovered_ns"):
                 with self.subTest(trial=trial, event=event), self.assertRaisesRegex(RuntimeError, event):
                     boot.control_ready(serial + trace(event + " 7"), trial)
+        for event in ("home_commit_ns", "files_commit_ns"):
+            with self.assertRaisesRegex(RuntimeError, event):
+                boot.control_ready(cases["no-display"] + trace(event + " 7"), "no-display")
 
     def test_delayed_read_requires_wait_and_new_sample(self):
-        serial = trace("app_ns 1", "waiting_for_sample_ns 1000000020", "buffers_ns 20",
-                       "sample_ns 1500000020", "first_commit_ns 1500000030")
+        serial = trace("app_ns 1", "first_read_ns 21", "waiting_for_sample_ns 1000000020",
+                       "buffers_ns 20", "sample_ns 1500000021", "first_commit_ns 1500000030")
         boot.check_late_sensor(serial)
-        for bad in (serial.replace("1500000020", "1300000000"),
+        for bad in (serial.replace("1500000021", "1300000000"),
+                    serial.replace("first_read_ns 21", "first_read_ns 400000000"),
+                    serial.replace("first_read_ns", "missing_clock_origin"),
                     serial.replace("waiting_for_sample_ns", "missing_sensor"),
                     trace("first_commit_ns 4") + serial):
             with self.assertRaisesRegex(RuntimeError, "late-sensor"):

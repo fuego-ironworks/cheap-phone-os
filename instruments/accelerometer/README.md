@@ -127,7 +127,8 @@ Generated output goes under `_/out/accelerometer`.
   instrument must read and discard a fresh record while waiting for the
   display. Files must still load, and there must be no instrument commit.
   A thirteenth boot keeps the sensor openable but withholds data for 1.5 s
-  from its first read. This deliberately crosses the one-second waiting
+  from its first read. The test kernel logs `first_read_ns` so display
+  setup does not count toward that delay. This crosses the one-second waiting
   diagnostic. The test requires the wait, a later fresh replay, the first
   commit and matching virtual pixels. The delay is a test input only.
 

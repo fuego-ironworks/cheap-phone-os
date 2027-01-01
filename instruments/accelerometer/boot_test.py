@@ -33,7 +33,8 @@ def boot(kernel, trial):
     headless = trial == "no-display"
     path = Path(f"replay-{trial}.log" if isinstance(trial, int) else f"{trial}.log")
     path.unlink(missing_ok=True)
-    serial = "console=ttyAMA0 rdinit=/init panic=1 loglevel=4"
+    serial = "console=ttyAMA0 rdinit=/init panic=1"
+    serial += " loglevel=7" if trial == "late-sensor" else " loglevel=4"
     if absent:
         serial += " test.no_accelerometer"
     elif trial == "late-sensor":
@@ -104,7 +105,7 @@ def control_ready(serial, trial):
     forbidden = {"buffers_ns", "sample_ns", "first_commit_ns", "expired_ns", "recovered_ns"}
     if trial == "no-display":
         required = ("missing_screen", "files_ready_ns", "unshown_sample_ns")
-        forbidden.update(("missing_sensor", "waiting_for_sample_ns"))
+        forbidden.update(("missing_sensor", "waiting_for_sample_ns", "home_commit_ns", "files_commit_ns"))
     else:
         required = ("missing_sensor", "waiting_for_sample_ns", "input_ready_ns")
         forbidden.add("unshown_sample_ns")
@@ -127,12 +128,14 @@ def wait_for_control(vm, path, trial):
 
 def check_late_sensor(serial):
     events = re.findall(r"accel (\w+) (\d+)", serial)
-    times = dict((k, int(v)) for k, v in events)
-    order = ["app_ns", "waiting_for_sample_ns", "buffers_ns", "sample_ns", "first_commit_ns"]
+    times = {k: int(v) for k, v in events}
+    order = ["app_ns", "first_read_ns", "waiting_for_sample_ns", "buffers_ns",
+             "sample_ns", "first_commit_ns"]
     # buffers_ns is printed on commit but timestamps the earlier screen open.
     if ([k for k, _ in events if k in order] != order or "missing_sensor" in times
             or times["waiting_for_sample_ns"] - times["buffers_ns"] < 1_000_000_000
-            or times["sample_ns"] < times["app_ns"] + 1_500_000_000
+            or not times["app_ns"] <= times["first_read_ns"] <= times["waiting_for_sample_ns"]
+            or times["sample_ns"] - times["first_read_ns"] < 1_500_000_000
             or not times["waiting_for_sample_ns"] < times["sample_ns"] <= times["first_commit_ns"]):
         raise RuntimeError(f"late-sensor: expected wait then fresh replay and commit, got {events}")
 
