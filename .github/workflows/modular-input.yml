@@ -1,0 +1,78 @@
+name: Modular input boot
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/modular-input.yml'
+      - 'kernel/experiments/modular/**'
+      - 'instruments/accelerometer/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  input:
+    name: ARM Linux with a loadable virtual input driver
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      KERNEL: 458ce51d0356ee60c93f9f807d9827cf2a41643d
+      ARCH: arm
+      CROSS_COMPILE: arm-linux-gnueabi-
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Reject false modular boot evidence
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror kernel/experiments/modular/test_token.c -o _/test-token
+          _/test-token
+          python3 -B kernel/experiments/modular/test_measure.py
+      - name: Build dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
+          sudo apt-get install -y --no-install-recommends bc bison flex libssl-dev gcc-arm-linux-gnueabi linux-libc-dev-armel-cross libc6-dev-armel-cross cpio qemu-system-arm e2fsprogs
+      - uses: actions/checkout@v4
+        with:
+          repository: Ashtray-Archer/utilities-android-phone-user
+          ref: 3d3422f69166074a89d23e3bfb229cd31e91010e
+          path: _/accelerometer-source
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        id: kernel
+        with:
+          path: |
+            _/out/modular/kernel.config
+            _/out/modular/zImage
+            _/out/modular/virtio_input.ko
+            _/out/modular/SHA256SUMS
+          key: modular-arm-v1-${{ env.KERNEL }}-${{ hashFiles('instruments/accelerometer/virt.config', 'instruments/accelerometer/virt_sensor.c', 'kernel/experiments/modular/Makefile') }}
+      - name: Build virtual Linux with virtio_input as a module
+        if: steps.kernel.outputs.cache-hit != 'true'
+        run: make -f kernel/experiments/modular/Makefile virtual-kernel
+      - name: Check kernel and module pair
+        working-directory: _/out/modular
+        run: sha256sum -c SHA256SUMS
+      - uses: actions/cache/save@v4
+        if: steps.kernel.outputs.cache-hit != 'true'
+        with:
+          path: |
+            _/out/modular/kernel.config
+            _/out/modular/zImage
+            _/out/modular/virtio_input.ko
+            _/out/modular/SHA256SUMS
+          key: ${{ steps.kernel.outputs.cache-primary-key }}
+      - name: Compare serial and overlapping input on the same kernel
+        run: make -f kernel/experiments/modular/Makefile measure
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: modular-input-virtual
+          path: |
+            _/out/modular/kernel.config
+            _/out/modular/SHA256SUMS
+            _/out/accelerometer/modular.*
+            _/out/accelerometer/*.log
+            _/out/accelerometer/guest-*.ppm
+          if-no-files-found: warn
