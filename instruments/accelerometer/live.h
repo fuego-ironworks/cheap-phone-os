@@ -16,7 +16,8 @@ struct live {
     uint64_t last_ns;
     unsigned code;
     int visible;
-    unsigned painted; /* alternating buffers with a known static title */
+    /* The Linux renderer reuses one surface. The direct replay alternates two. */
+    unsigned *painted[2];
 };
 
 enum action { WAITING, RENEWED, PRESENTED, EXPIRED, DISPLAY_FAILED };

@@ -26,6 +26,16 @@ static int __init delay_first_sample(char *unused)
 }
 __setup("test.late_accelerometer", delay_first_sample);
 
+/* Keep the ordinary expiry fixture intact. The separate display probe
+ * alternates three known poses long enough to exercise both buffers. */
+static bool sequence;
+static int __init display_sequence(char *unused)
+{
+    sequence = true;
+    return 1;
+}
+__setup("test.display", display_sequence);
+
 static ssize_t replay(struct file *file, char __user *out, size_t size, loff_t *pos)
 {
     static u64 start, last;
@@ -55,7 +65,18 @@ static ssize_t replay(struct file *file, char __user *out, size_t size, loff_t *
             return -EAGAIN;
         age -= 1500000000ULL;
     }
-    if (age >= 2000000000ULL && age < 4000000000ULL) {
+    if (sequence) {
+        unsigned int pose = age >= 4000000000ULL ? 2 : (u32)age / 500000000U % 3;
+        if (pose)
+            sample.micro[1] = 0;
+        if (pose == 1) {
+            sample.micro[0] = 0;
+            sample.micro[2] = 9806650;
+        } else if (pose == 2) {
+            sample.micro[0] = 9806650;
+            sample.micro[2] = 0;
+        }
+    } else if (age >= 2000000000ULL && age < 4000000000ULL) {
         sample.micro[0] = sample.micro[1] = 0;
         sample.micro[2] = 9806650;
     } else if (age >= 4000000000ULL && age < 5500000000ULL) {

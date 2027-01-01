@@ -73,7 +73,7 @@ def prepare(source, output):
     (output / "drawing.inc").write_text(drawing, encoding="utf-8")
     layout = (section("    const uint32_t background", "    if (!android_accelerometer_is_available") +
               section("    /*\n     * Treat the three reading fields", "    (void)ANativeWindow_unlockAndPost"))
-    # The title stays unchanged on a previously painted KMS buffer. Clear
+    # The title stays unchanged on a previously painted surface. Clear
     # all three complete reading rows, including the widest text and bars.
     layout = layout.replace("    clear_buffer(&buffer, background);",
                             "    if (!reuse_title) clear_buffer(&buffer, background);")

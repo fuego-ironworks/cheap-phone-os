@@ -49,6 +49,14 @@ int screen_open(void)
     return scanout != 0;
 }
 
+void screen_report(void)
+{
+    /* One fixed scanout and a private staging array, no KMS pair. */
+    mark("simplefb_pitch_bytes", pitch);
+    mark("simplefb_map_bytes", bytes);
+    mark("staging_bytes", sizeof(staging));
+}
+
 struct surface screen_back(void)
 {
     return (struct surface){staging, width};
@@ -58,7 +66,7 @@ int screen_present(void)
 {
     if (!scanout)
         return 0;
-    /* PID 1 has copied the entire request and checked generation and age.
+    /* PID 1 has a complete staged image and has checked generation and age.
      * simplefb has no page flip. This copy can tear during active scanout. */
     for (unsigned i = 0; i < width * height; ++i)
         scanout[i] = staging[i];

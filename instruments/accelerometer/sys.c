@@ -4,6 +4,7 @@
 #include "sys.h"
 #include "frame.h"
 #include <linux/inotify.h>
+#include <linux/falloc.h>
 #include <linux/stat.h>
 #include <asm/errno.h>
 
@@ -109,11 +110,30 @@ uint64_t now_ns(void)
     return 0;
 }
 
-/* A negative timeout blocks. Commands wake even a hidden application. */
+static int release_on_idle;
+
+static void release_pixels(void)
+{
+    /* Only the writer knows that drawing and any outstanding request
+     * have finished. Discard the pixel prefix of this memfd in both
+     * mappings. ARM EABI passes each 64-bit range as low, high.
+     * Unsupported hole punching just retains the old backing. */
+    invoke(__NR_fallocate, FRAME_FD, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+           0, 0, sizeof(((struct frame *)0)->pixels), 0);
+}
+
+/* Hidden renderers already wait on their command pipe. Give a quick
+ * refocus a chance to reuse the pages. One timeout, then sleep indefinitely.
+ * Poll errors and incoming commands never authorize a discard. */
 void os_wait(int fd, int timeout_ms)
 {
     struct { int fd; short events, revents; } desc = { fd, 1 /* POLLIN */, 0 };
-    invoke(__NR_poll, (long)&desc, 1, timeout_ms, 0, 0, 0);
+    int hidden = release_on_idle && fd == 0 && timeout_ms < 0;
+    long n = invoke(__NR_poll, (long)&desc, 1, hidden ? 1000 : timeout_ms, 0, 0, 0);
+    if (hidden && n == 0) {
+        release_pixels();
+        release_on_idle = 0;
+    }
 }
 
 long os_entries(int fd, void *ptr, unsigned size)
@@ -204,8 +224,14 @@ int os_receive(struct command *message)
 {
     if (!packet(__NR_read, 0, message, sizeof *message))
         return 0;
-    if (message->op == '+')
+    if (message->op == '+') {
         generation = message->generation;
+        release_on_idle = 0;
+    } else if (message->op == '-') {
+        release_on_idle = message->x == RELEASE_IDLE;
+        if (message->x == RELEASE_NOW)
+            release_pixels();
+    }
     return 1;
 }
 
@@ -219,14 +245,27 @@ int os_ack(int fd, int status)
     return packet(__NR_write, fd, &status, sizeof status);
 }
 
-int os_flip(uint32_t token, uint64_t timestamp)
+int os_flip(uint32_t token, uint64_t timestamp, uint32_t operation)
 {
-    struct request request = {timestamp, token, 0};
+    struct request request = {timestamp, token, operation};
     int status;
     if (!packet(__NR_write, REQUEST_FD, &request, sizeof request)
         || !packet(__NR_read, REPLY_FD, &status, sizeof status))
         return FAILED;
     return status;
+}
+
+/* Snapshot a shared file once, not once per address space. The ARM virt
+ * experiment uses 4 KiB pages. No demand fault or pixel read is needed. */
+long os_frame_pages(struct frame *frame)
+{
+    unsigned char pages[(sizeof(*frame) + 4095) / 4096];
+    if (invoke(__NR_mincore, (long)frame, sizeof(*frame), (long)pages, 0, 0, 0) < 0)
+        return -1;
+    long count = 0;
+    for (unsigned i = 0; i < sizeof(pages); ++i)
+        count += pages[i] & 1;
+    return count;
 }
 
 void os_release(struct child *child)

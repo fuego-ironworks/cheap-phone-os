@@ -78,6 +78,15 @@ def selected(trial):
     return "accelerometer"
 
 
+# The same ramdisk, kernel, input sequence and clock boundaries in the first 25 frames.
+# Pairing the two controls separates copy policy from hidden page retention.
+DISPLAY_PROBES = {
+    "full-keep": (True, "keep"), "bands-drop": (False, "drop"),
+    "bands-keep": (False, "keep"), "full-drop": (True, "drop"),
+    "bands-idle": (False, "idle"),
+}
+
+
 def boot(kernel, trial):
     profile = scope(trial)
     first = profile["first_program"]
@@ -88,6 +97,11 @@ def boot(kernel, trial):
     serial = "console=ttyAMA0 rdinit=/init panic=1"
     serial += " loglevel=7" if trial == "late-sensor" else " loglevel=4"
     serial += " cheap.first=" + first + " cheap.files=vda"
+    if trial in DISPLAY_PROBES:
+        full, policy = DISPLAY_PROBES[trial]
+        serial += " test.display" + (" test.full" if full else "")
+        if policy != "idle":
+            serial += " test." + policy
     if absent:
         serial += " test.no_accelerometer"
     elif trial == "late-sensor":
@@ -107,7 +121,10 @@ def boot(kernel, trial):
         try:
             command(vm, "qmp_capabilities")
             print("input devices", command(vm, "query-mice"))
-            if first == "home":
+            if trial in DISPLAY_PROBES:
+                exercise_display(vm, path, policy)
+                result = None
+            elif first == "home":
                 exercise_picker(vm, path)
                 result = None
             elif isinstance(trial, Matched):
@@ -141,13 +158,15 @@ def boot(kernel, trial):
             except subprocess.TimeoutExpired:
                 vm.kill()
             if path.exists():
-                print(path.read_text(errors="replace")[-5500:])
+                print(path.read_text(errors="replace")[-9000:])
     # Recheck the complete trace, including any events after the last poll.
     serial = log(path)
     if not headless and serial.count("accel display_open_ns ") != 1:
         raise RuntimeError("expected exactly one KMS acquisition")
     if isinstance(trial, Matched):
         result.update(matched_times(serial, first, swiped=True))
+    elif trial in DISPLAY_PROBES:
+        display_costs(serial, full, policy)
     elif first == "home":
         validate_picker(serial, opened=True)
     elif first != "accelerometer":
@@ -403,6 +422,101 @@ def validate_picker(serial, opened):
         raise RuntimeError(f"picker: incorrect program launch {fields}")
 
 
+def idle_after_commit(fields):
+    for key, _ in reversed(fields):
+        if key in ("idle_pages", "commit_ns"):
+            return key == "idle_pages"
+    return False
+
+
+def display_costs(serial, full, policy):
+    fields = events(serial)
+
+    def values(key):
+        return [value for event, value in fields if event == key]
+
+    pitches, sizes = values("pitch_bytes"), values("buffer_bytes")
+    if (len(pitches) != 2 or len(sizes) != 2 or
+            any(p < 2880 or p % 4 or n < 1280*p for p, n in zip(pitches, sizes))):
+        raise RuntimeError("invalid KMS allocation trace")
+    # Nine poses, then the exact 16 inputs in exercise(). Repeated readings
+    # should renew freshness without causing any additional submissions.
+    expected = [0]*9 + [3]*3 + [2]*2 + [3]*2 + [1]*6 + [3]*2 + [0]
+    copies, durations = values("copy_bytes"), values("copy_ns")
+    pages, commits = values("resident_pages"), values("commit_ns")
+    if policy == "idle":
+        expected += [3, 3, 3, 2]  # restore the existing draft after release
+    count = len(expected)
+    payload = [3686400]*count
+    if not full:
+        payload[2:9] = [984960]*7
+    if (values("renderer") != expected or copies != payload
+            or len(durations) != count or len(commits) != count or min(durations) <= 0
+            or commits != sorted(commits) or len(pages) != count or values("mincore_failed")
+            or values("new_pages") != [0]*4 or pages[:9] != [901]*9 or not values("idle_pages")
+            or values("idle_pages")[-1] != (3604 if policy == "keep" else 904)
+            or not idle_after_commit(fields)
+            or values("pending_clear_ns") or values("skipped_request")):
+        raise RuntimeError(f"unexpected display trace {fields}")
+    focus = None
+    handoffs = []
+    frame_number, released = 0, False
+    for key, value in fields:
+        if key == "idle_pages" and frame_number == 25 and value == 904 and focus is None:
+            released = True
+        if key == "commit_ns":
+            frame_number += 1
+        if key == "focus_ns":
+            if focus is not None:
+                raise RuntimeError("missing commit before next focus")
+            focus = value
+        elif key == "commit_ns" and focus is not None:
+            handoffs.append(value - focus)
+            focus = None
+    if policy == "idle" and (not released or pages[9] != 1802):
+        raise RuntimeError("expected initial reuse followed by release before restoring draft")
+    if len(handoffs) != (15 if policy == "idle" else 11) or focus is not None or min(handoffs) <= 0:
+        raise RuntimeError(f"incomplete focus trace {handoffs}")
+    print("QEMU switch to commit ns", [handoffs[i] for i in (1, 4, 5, 7, 8, 10)])
+    print("QEMU common payload bytes", sum(copies[:25]))
+    print("QEMU display pitches", pitches, "sizes", sizes, "copies", len(copies),
+          "bytes", sum(copies), "idle pages", values("idle_pages")[-1],
+          "pose copy ns", durations[:9])
+    return sum(copies)
+
+
+def exercise_display(vm, path, policy):
+    deadline = time.monotonic() + 8
+    while True:
+        ready = dict(events(log(path)))
+        if ready.get("input_ready_ns") and ready.get("first_commit_ns"):
+            break
+        if time.monotonic() >= deadline or vm.poll() is not None:
+            raise RuntimeError("display probe not ready")
+        time.sleep(.01)
+    verify = verifier(vm, path, "display")
+    for pose in ("a1", "flat", "tilted") * 3:
+        verify(pose)
+    exercise(vm, path)
+    def wait_for_idle(count):
+        # The scanout may already be visible before the serial markers.
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            fields = events(log(path))
+            if sum(k == "resident_pages" for k, _ in fields) >= count and idle_after_commit(fields):
+                return
+            time.sleep(.01)
+        raise RuntimeError("incomplete display trace")
+
+    wait_for_idle(25)
+    if policy == "idle":
+        verify("home", 350, 950, (350, 400))
+        verify("home-files", 600, 500, (100, 500))
+        verify("home-chat", 600, 500, (100, 500))
+        verify("chat-h", 360, 540)
+        wait_for_idle(29)
+
+
 def exercise_picker(vm, path):
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
@@ -539,6 +653,8 @@ def scope(trial):
     # clock observes either endpoint of the physical power-to-light interval.
     sensor = {"no-sensor": "absent", "late-sensor": "a1-replay-after-1500ms",
               1: "a1-replay+synthetic-motion"}.get(trial, "a1-replay")
+    if trial in DISPLAY_PROBES:
+        sensor = "a1-replay+alternating-poses"
     if not isinstance(trial, Matched) and selected(trial) != "accelerometer":
         sensor = "absent"
     return dict(execution="full-system", hardware="virtual", evidence="qemu-system",
@@ -617,3 +733,8 @@ def run(kernel):
 
 if __name__ == "__main__":
     run(sys.argv[1])
+    # Keep profiling and its serial output out of the ordinary timing series.
+    for probe in DISPLAY_PROBES:
+        print("QEMU display probe", probe)
+        boot(sys.argv[1], probe)
+        print("QEMU display probe", probe, "PASS")

@@ -25,6 +25,14 @@ int screen_present(void)
     return 1;
 }
 
+int screen_clear_reading(void)
+{
+    struct surface back = screen_back();
+    for (unsigned i = 0; i < 720 * 1280; ++i)
+        back.pixels[i] = 0xff181818;
+    return screen_present();
+}
+
 int screen_submit(uint64_t timestamp)
 {
     if (!timestamp || timestamp > now_ns() || now_ns() - timestamp >= MAX_AGE_NS)
@@ -42,7 +50,7 @@ void replay(void)
 {
     struct live state = {0};
     fixture_ns = 1000000000;
-    /* Use the same two-buffer convention used in live.c.
+    /* Both direct buffers need their own first complete paint.
      * Only the initial blank is visible until a valid sample arrives. */
     for (unsigned i = 0; i < 720 * 1280; ++i)
         buffers[0][i] = 0xff181818;

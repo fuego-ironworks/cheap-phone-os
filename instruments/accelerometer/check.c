@@ -6,7 +6,7 @@
 #include "screen.h"
 #include "sys.h"
 
-static unsigned buffers[2][1280 * 720], swaps, fail;
+static unsigned shared[1280 * 720], swaps, fail, blank;
 static uint64_t time_ns, render_ns;
 uint64_t now_ns(void)
 {
@@ -16,7 +16,7 @@ uint64_t now_ns(void)
 }
 struct surface screen_back(void)
 {
-    return (struct surface){ buffers[swaps % 2], 720 };
+    return (struct surface){ shared, 720 };
 }
 int screen_present(void)
 {
@@ -26,9 +26,16 @@ int screen_present(void)
     return 1;
 }
 
+int screen_clear_reading(void)
+{
+    blank = 1;
+    return screen_present();
+}
+
 int screen_submit(uint64_t timestamp)
 {
     assert(timestamp && timestamp <= time_ns);
+    blank = 0;
     return screen_present();
 }
 
@@ -39,7 +46,7 @@ static void capture(const char *name)
     fprintf(file, "P6\n720 1280\n255\n");
     for (unsigned y = 0; y < 1280; y++) {
         for (unsigned x = 0; x < 720; x++) {
-            unsigned c = buffers[(swaps - 1) % 2][y * 720 + x];
+            unsigned c = blank ? 0xff181818 : shared[y * 720 + x];
             for (int shift = 16; shift >= 0; shift -= 8)
                 fputc((c >> shift) & 255, file);
         }

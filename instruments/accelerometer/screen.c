@@ -156,6 +156,14 @@ int screen_open(void)
     return 0;
 }
 
+void screen_report(void)
+{
+    for (unsigned i = 0; i < 2; ++i) {
+        mark("pitch_bytes", buffers[i].surface.stride * 4);
+        mark("buffer_bytes", buffers[i].bytes);
+    }
+}
+
 struct surface screen_back(void)
 {
     return buffers[back].surface;

@@ -15,10 +15,12 @@ enum action update(struct live *state, const struct sample *sample)
     if (sample && sample->format == FORMAT_ACC1 &&
         sample->boottime_ns > state->last_ns && current(sample->boottime_ns, now)) {
         unsigned candidate;
+        int reuse = state->visible &&
+            (back.pixels == state->painted[0] || back.pixels == state->painted[1]);
         int result = instrument_update(back.pixels, 720, 1280, back.stride,
             sample->micro[0] / 1000000.0f, sample->micro[1] / 1000000.0f,
             sample->micro[2] / 1000000.0f,
-            state->painted == 2, state->visible ? &state->code : 0, &candidate);
+            reuse, state->visible ? &state->code : 0, &candidate);
         now = now_ns();
         if (result != REJECTED && current(sample->boottime_ns, now)) {
             int status = result == DRAWN ? screen_submit(sample->boottime_ns) : 1;
@@ -27,11 +29,13 @@ enum action update(struct live *state, const struct sample *sample)
                 goto check_expiry;
             }
             if (!status) {
-                state->painted = state->visible = 0;
+                state->visible = 0;
                 return DISPLAY_FAILED;
             }
-            if (result == DRAWN && state->painted < 2)
-                ++state->painted;
+            if (result == DRAWN) {
+                state->painted[1] = state->visible ? state->painted[0] : 0;
+                state->painted[0] = back.pixels;
+            }
             state->code = candidate;
             state->visible = 1;
             state->last_ns = sample->boottime_ns;
@@ -41,11 +45,8 @@ enum action update(struct live *state, const struct sample *sample)
 check_expiry:
     /* A stalled or faulty source cannot leave a frozen reading on screen. */
     if (state->visible && !current(state->last_ns, now)) {
-        state->painted = state->visible = 0;
-        for (unsigned y = 0; y < 1280; ++y)
-            for (unsigned x = 0; x < 720; ++x)
-                back.pixels[y * back.stride + x] = 0xff181818;
-        int status = screen_present();
+        state->visible = 0;
+        int status = screen_clear_reading();
         return status < 0 ? WAITING : status ? EXPIRED : DISPLAY_FAILED;
     }
     return WAITING;

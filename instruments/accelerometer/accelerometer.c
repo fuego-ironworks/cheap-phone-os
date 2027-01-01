@@ -21,7 +21,7 @@ __attribute__((noreturn)) void _start(void)
         struct command message;
         while (os_receive(&message)) {
             if (message.op == '-') {
-                state.visible = state.painted = 0;
+                state.visible = 0;
                 active = 0;
                 if (fd >= 0)
                     os_close(fd);

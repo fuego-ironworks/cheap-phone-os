@@ -15,14 +15,16 @@ int os_watch_input(void);
 int os_regular(int fd);
 int os_mount_files(void);
 int os_boot_options(char *buffer, unsigned capacity);
+/* On hide ('-'), x selects the pixel retention policy in frame.h. */
 struct command { unsigned short op, x, y; uint32_t generation; };
 struct poll_slot { int fd; short events, revents; };
 void os_poll(struct poll_slot *slots, unsigned count, int timeout);
 struct frame;
+long os_frame_pages(struct frame *frame);
 struct child { long pid; int pipe, requests, replies; struct frame *frame; };
 void os_release(struct child *child);
 int os_ack(int fd, int status);
-int os_flip(uint32_t generation, uint64_t timestamp);
+int os_flip(uint32_t generation, uint64_t timestamp, uint32_t operation);
 uint32_t os_generation(void);
 long os_pid(void);
 long os_start(const char *path, struct child *child);

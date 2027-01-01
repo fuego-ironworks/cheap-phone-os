@@ -6,7 +6,17 @@
 static struct fb_fix_screeninfo fixed;
 static struct fb_var_screeninfo mode;
 static unsigned mapped[width * height];
-static unsigned maps, closes;
+static unsigned maps, closes, reports;
+
+void mark(const char *event, uint64_t value)
+{
+    static const char *const names[] = {
+        "simplefb_pitch_bytes", "simplefb_map_bytes", "staging_bytes"
+    };
+    assert(reports < 3 && !strcmp(event, names[reports]));
+    assert(value == (reports ? 3686400u : 2880u));
+    ++reports;
+}
 
 long os_open(const char *name, int flags)
 {
@@ -68,6 +78,8 @@ int main(void)
     assert(!maps && closes == 15);
     setup();
     assert(screen_open() && screen_open() && maps == 1 && closes == 16);
+    screen_report();
+    assert(reports == 3);
     struct surface back = screen_back();
     assert(back.stride == width);
     for (unsigned i = 0; i < width * height; ++i)
