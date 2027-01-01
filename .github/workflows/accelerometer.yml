@@ -48,7 +48,7 @@ jobs:
           cp instruments/accelerometer/virt_sensor.c _/linux/drivers/char/
           echo 'obj-y += virt_sensor.o' >> _/linux/drivers/char/Makefile
           make -s -C _/linux KCONFIG_ALLCONFIG="$PWD/instruments/accelerometer/virt.config" allnoconfig
-          for feature in ARCH_VIRT VFP AEABI BLK_DEV_INITRD BINFMT_ELF SERIAL_AMBA_PL011_CONSOLE DRM_VIRTIO_GPU VIRTIO_MMIO DEVTMPFS; do
+          for feature in ARCH_VIRT VFP AEABI BLK_DEV_INITRD BINFMT_ELF SERIAL_AMBA_PL011_CONSOLE DRM_VIRTIO_GPU VIRTIO_MMIO INPUT INPUT_EVDEV VIRTIO_INPUT DEVTMPFS; do
             grep -x "CONFIG_${feature}=y" _/linux/.config || { echo "Missing $feature"; exit 1; }
           done
           make -s -C _/linux -j"$(nproc)" zImage
