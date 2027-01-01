@@ -15,10 +15,12 @@ enum action update(struct live *state, const struct sample *sample)
     if (sample && sample->format == FORMAT_ACC1 &&
         sample->boottime_ns > state->last_ns && current(sample->boottime_ns, now)) {
         unsigned candidate;
+        int reuse = state->visible &&
+            (back.pixels == state->painted[0] || back.pixels == state->painted[1]);
         int result = instrument_update(back.pixels, 720, 1280, back.stride,
             sample->micro[0] / 1000000.0f, sample->micro[1] / 1000000.0f,
             sample->micro[2] / 1000000.0f,
-            state->visible, state->visible ? &state->code : 0, &candidate);
+            reuse, state->visible ? &state->code : 0, &candidate);
         now = now_ns();
         if (result != REJECTED && current(sample->boottime_ns, now)) {
             int status = result == DRAWN ? screen_submit(sample->boottime_ns) : 1;
@@ -29,6 +31,10 @@ enum action update(struct live *state, const struct sample *sample)
             if (!status) {
                 state->visible = 0;
                 return DISPLAY_FAILED;
+            }
+            if (result == DRAWN) {
+                state->painted[1] = state->visible ? state->painted[0] : 0;
+                state->painted[0] = back.pixels;
             }
             state->code = candidate;
             state->visible = 1;

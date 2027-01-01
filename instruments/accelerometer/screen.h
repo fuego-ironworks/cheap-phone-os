@@ -2,9 +2,10 @@
 #define CHEAP_PHONE_SCREEN_H
 #include <stdint.h>
 
-/* PID 1 owns both KMS surfaces. A renderer gets one shared 720 x 1280
+/* On Linux, PID 1 owns both KMS surfaces. A renderer gets one shared 720 x 1280
  * surface with stride in 32-bit pixels. Supply a complete image on every
- * submit. Repaint from scratch after loss of focus, clear or failure. */
+ * submit. Repaint from scratch after loss of focus, clear or failure.
+ * The pre-Linux replay instead draws into two alternating direct surfaces. */
 struct surface {
     unsigned *pixels;
     unsigned stride;
