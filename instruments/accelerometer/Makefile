@@ -27,6 +27,17 @@ host: prepare
 	$(HOSTCC) $(common) -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections $(src)/init_test.c -o $(out)/init_test
 	cd "$(out)" && ./chat_test && ./init_test && ./parity && ./check && ./browser_test && ./touch_test && ./home_test
 
+# Standalone Linux host measurement. CHAT_SRC can point at an older checkout.
+CHAT_SRC ?= $(src)
+CHAT_OUT ?= $(out)/chat-bench
+.PHONY: chat-bench
+chat-bench:
+	mkdir -p "$(CHAT_OUT)"
+	$(HOSTCC) $(common) -O2 -c "$(CHAT_SRC)/chat.c" -o "$(CHAT_OUT)/chat.o"
+	$(HOSTCC) $(common) -O2 -I"$(CHAT_SRC)" "$(src)/chat_bench.c" "$(CHAT_OUT)/chat.o" -o "$(CHAT_OUT)/chat_bench"
+	size "$(CHAT_OUT)/chat.o"
+	"$(CHAT_OUT)/chat_bench"
+
 binaries := init accelerometer material-files fastchat home
 payload := dev proc Files $(binaries)
 ramdisk: prepare

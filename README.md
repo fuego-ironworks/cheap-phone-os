@@ -11,7 +11,7 @@ Add one option to the kernel command line. No rebuild or launcher scan is needed
 | Option | What runs |
 | --- | --- |
 | `cheap.first=accelerometer` | Live instrument. The virtual test supplies a replay sensor. |
-| `cheap.first=fastchat` | Touch keyboard and editable in-memory draft. |
+| `cheap.first=fastchat` | Local conversations, touch keyboard and a separate in-memory draft per chat. |
 | `cheap.first=material-files` | Read-only folder navigation and text preview. Use `cheap.files=vda` with a designated public ext2 test volume. |
 
 Use `cheap.first=home` to choose by touch at startup.

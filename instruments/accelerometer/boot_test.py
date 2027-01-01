@@ -43,16 +43,21 @@ def make_volume():
         disk.replace("public.img")
 
 
+CHAT_TRIALS = ("fastchat", *(f"fastchat-{i}" for i in range(2, 11)))
+
+
 def selected(trial):
-    if trial in ("fastchat", "home"):
-        return trial
+    if trial in CHAT_TRIALS:
+        return "fastchat"
+    if trial == "home":
+        return "home"
     if trial in ("material-files", "no-storage", "files-no-display"):
         return "material-files"
     return "accelerometer"
 
 
 def has_volume(trial):
-    return trial not in ("no-storage", "fastchat", "home")
+    return trial != "no-storage" and selected(trial) not in ("fastchat", "home")
 
 
 def boot(kernel, trial):
@@ -87,8 +92,7 @@ def boot(kernel, trial):
                 exercise_picker(vm, path)
                 result = None
             elif first != "accelerometer":
-                verify_selected(vm, path, trial)
-                result = None
+                result = verify_selected(vm, path, trial)
             elif headless or absent:
                 wait_for_control(vm, path, trial)
                 if absent:
@@ -210,7 +214,7 @@ def gesture(vm, x, y, end=None, *, contact):
 
 
 def validate_selected(serial, trial, *, polling=False):
-    chat = trial == "fastchat"
+    chat = trial in CHAT_TRIALS
     fields = events(serial)
     times = {}
     # Launch and storage readiness happen once. Subsequent gestures may
@@ -230,7 +234,7 @@ def validate_selected(serial, trial, *, polling=False):
                           "files_commit_ns", "files_wait_commit_ns"))
     else:
         forbidden.update(("chat_ns", "chat_commit_ns"))
-    if polling or trial not in ("fastchat", "no-storage"):
+    if polling or (not chat and trial != "no-storage"):
         forbidden.update(("home_ns", "home_commit_ns"))
     if trial == "files-no-display":
         required.update(("files_ready_ns", "missing_screen"))
@@ -265,10 +269,17 @@ def validate_selected(serial, trial, *, polling=False):
 
 
 def verifier(vm, path, trial, contact="left"):
+    previous = None
+
     def verify(view, *touch):
+        nonlocal previous
+        expected = Path(view + ".ppm").read_bytes()
+        digest = hashlib.sha256(expected).digest()
+        if touch and digest == previous:
+            raise RuntimeError(f"{trial}: unchanged reference for {view}")
+        previous = digest
         if touch:
             gesture(vm, *touch, contact=contact)
-        expected = Path(view + ".ppm").read_bytes()
         output = Path("guest-" + view + ".ppm")
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
@@ -314,6 +325,36 @@ def exercise_picker(vm, path):
     verify("chat-h", 432, 1000)
 
 
+CHAT_METRICS = ("guest_chat_pid1_to_commit_ns", "guest_chat_first_draw_ns",
+                "guest_chat_first_tap_to_commit_ns", "guest_chat_first_tap_draw_ns",
+                "guest_chat_resident_pages")
+
+
+def chat_timings(path):
+    # Only the initial frame and 'h' have been requested. Wait for their
+    # complete serial records before another tap can produce a later ack.
+    paint = ["chat_draw_start_ns", "chat_draw_end_ns", "chat_commit_ns"]
+    expected = paint + ["chat_first_tap_ns"] + paint + ["chat_resident_pages"]
+    deadline = time.monotonic() + 2
+    while True:
+        fields = events(log(path))
+        marks = [(key, ns) for key, ns in fields if key in expected]
+        if any(key == "chat_resident_pages" for key, _ in marks):
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"fastchat: missing first-key acknowledgement or resident sample {marks}")
+        time.sleep(.005)
+    if [key for key, _ in marks] != expected:
+        raise RuntimeError(f"fastchat: ambiguous frame timing {marks}")
+    first, end, ack, tap, redraw, done, changed, pages = [n for _, n in marks]
+    times = dict(fields)
+    if not (0 < times["pid1_ns"] <= times["chat_ns"] <= first < end <= ack
+            <= tap <= redraw < done <= changed and times["display_open_ns"] <= first
+            and times["input_ready_ns"] <= tap and pages > 0):
+        raise RuntimeError(f"fastchat: invalid frame timing {fields}")
+    return ack - times["pid1_ns"], end - first, changed - tap, done - redraw, pages
+
+
 def verify_selected(vm, path, trial):
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
@@ -329,13 +370,27 @@ def verify_selected(vm, path, trial):
         return
 
     verify = verifier(vm, path, trial)
-    if trial == "fastchat":
+    if trial in CHAT_TRIALS:
         verify("chat")
         verify("chat-h", 432, 1000)
+        timings = chat_timings(path)
+        if trial != "fastchat":
+            return timings
         verify("chat-hi", 540, 900)
         verify("home-chat", 350, 950, (350, 400))
         verify("chat-hi", 360, 540)
         verify("chat-h", 666, 1100)
+        verify("chat-index", 54, 54)
+        verify("chat-second", 180, 380)
+        verify("chat-second-index", 54, 54)
+        verify("chat-h", 180, 260)
+        verify("chat-sent", 638, 735)
+        verify("chat-older", 520, 150)
+        verify("chat-sent", 650, 150)
+        verify("chat-older", 520, 150)
+        verify("chat-read", 320, 420)
+        verify("chat-sent", 150, 1120)
+        return timings
     elif trial == "no-storage":
         verify("files-wait")
         verify("home-files", 350, 950, (350, 400))
@@ -461,12 +516,18 @@ def run(kernel):
           " Physical time and timing error UNKNOWN.")
     rows, records = [], []
     for trial in (*range(1, 11), "no-sensor", "no-display", "late-sensor",
-                  "fastchat", "material-files", "files-no-display", "no-storage", "home"):
-        record = dict(trial=trial, qemu_result="INCOMPLETE", error="", **scope(trial))
+                  "fastchat", "material-files", "files-no-display", "no-storage", "home",
+                  *CHAT_TRIALS[1:]):
+        record = dict(trial=trial, qemu_result="INCOMPLETE", error="", **scope(trial),
+                      **dict.fromkeys(CHAT_METRICS, ""))
         records.append(record)
         save(attempts, records)
         try:
             row = boot(kernel, trial)
+            if trial in CHAT_TRIALS:
+                metrics = dict(zip(CHAT_METRICS, row, strict=True))
+                record.update(metrics)
+                print("QEMU only", trial, metrics)
         except Exception as error:
             record.update(qemu_result="FAIL", error=" ".join(f"{type(error).__name__}: {error}".split()))
             save(attempts, records)
