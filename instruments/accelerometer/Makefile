@@ -31,7 +31,7 @@ ramdisk: prepare
 	mkdir -p "$(out)/root/dev" "$(out)/root/Files/Notes"
 	printf 'Place the phone flat.\nTilt it to check the axes.\n' > "$(out)/root/Files/Notes/level.txt"
 	printf 'Welcome to Cheap Phone OS.\n' > "$(out)/root/Files/welcome.txt"
-	$(CROSS_COMPILE)gcc $(arm) $(addprefix $(src)/,init.c sys.c touch.c) -lgcc -o "$(out)/root/init"
+	$(CROSS_COMPILE)gcc $(arm) -DTRACE_VIRTUAL_INPUT $(addprefix $(src)/,init.c sys.c touch.c) -lgcc -o "$(out)/root/init"
 	$(CROSS_COMPILE)gcc $(arm) $(addprefix $(src)/,accelerometer.c sys.c live.c instrument.c screen.c) -lgcc -o "$(out)/root/accelerometer"
 	$(CROSS_COMPILE)gcc $(arm) $(addprefix $(src)/,files.c sys.c browser.c screen.c) -lgcc -o "$(out)/root/files"
 	$(CROSS_COMPILE)gcc $(arm) $(addprefix $(src)/,home.c sys.c home_draw.c screen.c) -lgcc -o "$(out)/root/home"

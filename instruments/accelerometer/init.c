@@ -95,6 +95,8 @@ __attribute__((noreturn)) void _start(void)
         unsigned x = 0, y = 0;
         int gesture = touch_next(&x, &y);
         if (gesture)
+            mark("gesture_code", gesture);
+        if (gesture)
             route(gesture, x, y);
         int device = touch_descriptor();
         if (!listening && device >= 0) {

@@ -113,6 +113,15 @@ int touch_next(unsigned *x, unsigned *y)
     for (unsigned i = 0; i < 32; ++i) {
         struct input_event e;
         long n = os_read(fd, &e, sizeof e);
+#ifdef TRACE_VIRTUAL_INPUT
+        if (n == sizeof e) {
+            mark("event_type", e.type);
+            mark("event_code", e.code);
+            mark("event_value", (unsigned)e.value);
+        } else if (n != -EAGAIN) {
+            mark("input_error", (unsigned)-n);
+        }
+#endif
         if (n == -EAGAIN || n == -EINTR)
             break;
         if (n != sizeof e || (e.type == EV_SYN && e.code == SYN_DROPPED))

@@ -45,6 +45,7 @@ def boot(kernel, trial):
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as vm:
         try:
             command(vm, "qmp_capabilities")
+            print("input devices", command(vm, "query-mice"))
             if absent:
                 wait_for_missing(vm, path)
                 exercise(vm, path, absent=True)
