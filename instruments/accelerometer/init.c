@@ -1,75 +1,111 @@
-/* Standalone instrument mode. The entire executable is PID 1. */
+/* PID 1. Start two independent ELF programs, then route gestures.
+ * Only these built-in, trusted programs can run in the experiment. */
+#include "catalog.h"
 #include "sys.h"
-#include "live.h"
-#include "screen.h"
+#include "touch.h"
+
+enum { HOME = APP_COUNT };
+static struct child { long pid; int pipe; } children[APP_COUNT + 1];
+static unsigned foreground = ACCEL_PAGE, page = ACCEL_PAGE;
+
+static int start(unsigned target)
+{
+    struct child *child = &children[target];
+    if (child->pid > 0)
+        return 1;
+    const char *path = target == HOME ? "/home" : app_paths[target];
+    child->pid = os_start(path, &child->pipe);
+    if (child->pid <= 0)
+        mark("spawn_failed", now_ns());
+    return child->pid > 0;
+}
+
+static int send(unsigned target, unsigned op, unsigned x, unsigned y)
+{
+    if (children[target].pid > 0 &&
+        os_send(children[target].pipe, (struct command){ op, x, y }))
+        return 1;
+    mark("send_failed", now_ns());
+    return 0;
+}
+
+static void focus(unsigned target)
+{
+    if (!start(target))
+        return;
+    if (target != foreground && children[foreground].pid > 0 &&
+        !send(foreground, '-', 0, 0))
+        return;
+    if (send(target, '+', page, 0))
+        foreground = target;
+    else if (children[foreground].pid > 0)
+        send(foreground, '+', page, 0);
+}
+
+static void route(int gesture, unsigned x, unsigned y)
+{
+    if (foreground == HOME) {
+        if (gesture == 'T') {
+            focus(page);
+            return;
+        }
+        unsigned next = page;
+        if (gesture == 'L' && page + 1 < APP_COUNT)
+            ++next;
+        if (gesture == 'R' && page > 0)
+            --next;
+        if (next != page && send(HOME, '+', next, 0))
+            page = next;
+    } else if (gesture == 'U') {
+        page = foreground;
+        focus(HOME);
+    } else if (foreground == FILES_PAGE && (gesture == 'T' || gesture == 'D')) {
+        send(FILES_PAGE, gesture, x, y);
+    }
+}
 
 __attribute__((noreturn)) void _start(void)
 {
-    uint64_t start = now_ns(), panel = 0;
-    struct live state = { .last_ns = start };
-    int fd = -1, first = 1, recovering = 0;
+    uint64_t entry = now_ns();
     if (!mount_devices()) {
-        mark("mount_failed", now_ns());
+        mark("mount_failed", entry);
         for (;;)
-            sleep_ms(1000);
+            os_wait(-1, -1);
     }
-
-    if (!start) {
-        mark("clock_failed", 0);
-        for (;;)
-            sleep_ms(1000);
-    }
-    int warned_screen = 0, warned_sensor = 0, waiting = 0;
+    mark("pid1_ns", entry);
+    int started = start(ACCEL_PAGE);
+    start(FILES_PAGE);
+    if (!started)
+        focus(HOME);
+    int listening = 0;
     for (;;) {
-        if (fd < 0) {
-            fd = (int)os_open("/dev/accelerometer", 04000); /* O_RDONLY | O_NONBLOCK */
-            if (fd < 0 && !warned_sensor) {
-                mark("missing_sensor", now_ns());
-                warned_sensor = 1;
+        long pid;
+        while ((pid = os_reap()) > 0) {
+            for (unsigned i = 0; i <= HOME; ++i) {
+                if (children[i].pid != pid)
+                    continue;
+                mark("child_exited", pid);
+                os_close(children[i].pipe);
+                children[i].pid = 0;
+                if (i == foreground) {
+                    if (i != HOME)
+                        focus(HOME);
+                    else if (children[page].pid > 0)
+                        focus(page);
+                }
+                break;
             }
         }
-        if (!screen_open()) {
-            if (!warned_screen) {
-                mark("missing_screen", now_ns());
-                warned_screen = 1;
-            }
-            sleep_ms(10);
-            continue;
+        unsigned x = 0, y = 0;
+        int gesture = touch_next(&x, &y);
+        if (gesture)
+            route(gesture, x, y);
+        int device = touch_descriptor();
+        if (!listening && device >= 0) {
+            mark("input_ready_ns", now_ns());
+            listening = 1;
         }
-        if (!panel)
-            panel = now_ns();
-
-        struct sample s;
-        long n = fd < 0 ? -11 : os_read(fd, &s, sizeof s);
-        if (n != (long)sizeof s && n != -11 /* EAGAIN */ && n != -4 /* EINTR */) {
-            os_close(fd);
-            fd = -1;
-        }
-        enum action result = update(&state, n == (long)sizeof s ? &s : 0);
-        if (result == WAITING && first && !waiting && now_ns() - panel >= 1000000000u) {
-            mark("waiting_for_sample_ns", now_ns());
-            waiting = 1;
-        }
-        if (result == PRESENTED && first) {
-            uint64_t commit = now_ns();
-            /* Hold serial output until after the first successful modeset. */
-            mark("pid1_ns", start);
-            mark("buffers_ns", panel);
-            mark("sample_ns", state.last_ns);
-            mark("first_commit_ns", commit);
-            first = 0;
-        } else if (result == EXPIRED) {
-            mark("expired_ns", now_ns());
-            recovering = 1;
-        } else if (result == PRESENTED && recovering) {
-            mark("recovered_ns", now_ns());
-            recovering = 0;
-        } else if (result == DISPLAY_FAILED) {
-            mark("commit_failed", now_ns());
-            sleep_ms(20);
-        }
-        /* The first sample incurs no sleep. The source returns the latest
-         * value, so rendering can never accumulate a queue of old frames. */
-        sleep_ms(fd < 0 ? 10 : 5);
+        /* Recheck children on timeout. A touch wakes us immediately. */
+        os_wait(device, device < 0 ? 10 : 250);
     }
 }

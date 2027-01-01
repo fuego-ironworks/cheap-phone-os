@@ -178,3 +178,9 @@ int screen_present(void)
     back ^= 1u;
     return 1;
 }
+
+void screen_close(void)
+{
+    if (card >= 0)
+        release_card();
+}

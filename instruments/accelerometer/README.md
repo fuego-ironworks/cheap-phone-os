@@ -6,19 +6,17 @@ vector in under 1,000 ms. Tilt the phone and check the change. Test rotation
 on all axes. Record failures as well as successful runs. Suspend, restarting
 an application and rebooting from Android are separate experiments.
 
-This is a standalone instrument. Linux executes the instrument itself as
-PID 1. The ramdisk has a device directory and one static ARMv7 EABI program.
-It requires VFPv3-D16. There is no service registry, package discovery,
-Android runtime, dynamic loader, launcher, input method, network or storage
-scan on this path. The original diagnostic stage 0 stays available separately.
-This mode does not start Android or implement a later display handoff.
-
 ## What actually runs
 
-1. [init.c](init.c) records entry on the kernel boot clock and mounts
-   devtmpfs. It opens the sample stream before setting up the display,
-   so an asynchronous sensor can settle while the display is prepared.
-2. [screen.c](screen.c) uses Linux DRM/KMS directly. It selects a connected
+1. [init.c](init.c) records entry on the kernel boot clock, mounts devtmpfs
+   and starts two independent programs with fork and exec. Accelerometer is
+   the first child and the second userspace program. Linux has already
+   allocated [PID 2 to a kernel thread](https://github.com/gregkh/linux/blob/458ce51d0356ee60c93f9f807d9827cf2a41643d/init/main.c#L699-L718).
+   Files starts without waiting for a sample or a display. Its first directory
+   read happens independently. The scheduler decides which child runs first.
+2. [Accelerometer](accelerometer.c) opens the sensor stream before preparing
+   the display, allowing a real asynchronous sensor to settle during setup.
+   [screen.c](screen.c) uses Linux DRM/KMS directly. It selects a connected
    720 × 1280 output, a compatible controller and two mapped XRGB8888 buffers.
    It checks the actual pitch and size. Two tightly packed buffers cost
    7,372,800 bytes. A mode mismatch keeps the instrument waiting.
@@ -33,6 +31,39 @@ This mode does not start Android or implement a later display handoff.
    after a successful display submission. Fresh events with the same code
    avoid repainting. After both buffers have been painted once, only the
    three changing bands are cleared and redrawn.
+
+## Switching programs
+
+Swipe up in either application for [Home](home.c). Swipe left to Files,
+right to Accelerometer, and tap to switch. The first swipe up starts a
+third child on demand. Each [app](accelerometer.yaml) has a [manifest](files.yaml)
+naming the executable, label, icon and color. [catalog.py](catalog.py)
+accepts a strict four-line YAML subset for these two programs. It prepares
+the labels and icons at build time. Changing this catalog requires a rebuild.
+There is no scan, image decoder or YAML reader in the boot path.
+
+[Files](browser.c) browses a sample tree in the ramdisk. Tap Notes, then
+level.txt. Tap Back or swipe down to return. The footer also scrolls text
+and moves the selection. The browser expects a trusted immutable tree, up
+to 32 entries per listing, eight levels, printable ASCII names up to 63
+bytes and a 2 KiB text preview. It does not mount phone storage, write
+files or run the Android Material Files package.
+
+PID 1 reads [evdev](touch.c), sends fixed-size commands over a pipe per
+child and reaps exited processes. It accepts one absolute pointer or
+multitouch slot zero, assuming portrait orientation. A swipe completes
+on release at 72 pixels or more along its dominant axis. Hidden programs
+block on their pipes. Switching closes the old display and reacquires it
+in the new process. This can cause a visible gap on real hardware. A
+future handoff should measure that gap and any panel reset. The programs
+are trusted peers with the same privileges and no sandbox.
+
+All four ARMv7 EABI programs link statically, use VFPv3-D16 as the build
+target and invoke Linux directly through [sys.c](sys.c). No shared libc,
+Java runtime, package manager, window system or network service starts.
+The original diagnostic stage 0 stays separate.
+
+## Renderer provenance
 
 The build takes five files from the [pinned Accelerometer sources](https://github.com/Ashtray-Archer/utilities-android-phone-user/tree/3d3422f69166074a89d23e3bfb229cd31e91010e/accelerometer).
 [prepare.py](prepare.py) verifies their digests, translates ICK division for
@@ -62,6 +93,7 @@ separately.
 isolates fixed waits during firmware initialization. It neither provides
 a calibrated A1 adapter nor modifies the normal bring-up build. The real
 panel, backlight, rails, firmware, axis map and device tree need verification.
+See the [firmware trace](../../hardware/miro-a1/display-startup.md).
 The dimensions are an explicit test choice. The touchscreen configuration
 alone cannot establish a display mode.
 
@@ -76,17 +108,33 @@ Generated output goes under `_/out/accelerometer`.
 - `host` checks 256 padded frames against the original drawing code and
   tests missing, future, repeated, expired, malformed and out-of-range events,
   failed presentation and recovery. Timings cover model and rasterization
-  into touched host memory only.
-- `ramdisk` links without libc, checks unresolved symbols, and records
-  byte counts and SHA-256 for the executable and compressed archive.
+  into touched host memory only. Host tests also use a temporary filesystem,
+  check evdev frames and gestures, and generate reference images for Home
+  and Files.
+- `ramdisk` links without libc, checks for unresolved symbols and dynamic
+  segments, then records sizes and SHA-256 for each executable and the archive.
 - The virtual test boots a generic Cortex-A15 with 256 MiB, Linux 5.15.149
-  and virtio-gpu. Only the test kernel contains [virt_sensor.c](virt_sensor.c).
+  with virtio-gpu and an absolute tablet. Only the test kernel contains [virt_sensor.c](virt_sensor.c).
   The first pose replays the A1 receipt rounded to six decimal places.
   Two other poses and a signal dropout are synthetic. [boot_test.py](boot_test.py)
   checks the first virtual display image across ten fresh VM processes.
   The first trial also compares the remaining poses and stale-screen output.
-  An eleventh boot omits the sensor. A KMS acknowledgment alone cannot pass
-  the test. Each run saves its timing series in `virtual-boot.tsv`.
+  It then injects pointer events through the emulated tablet, checks both
+  Home pages, opens two files, and returns to the tilted instrument.
+  An eleventh boot omits the sensor and still exercises Files. No measurement
+  may appear on that boot. Screens must match the host references byte for
+  byte. A twelfth boot removes the virtual GPU but keeps the sensor. The
+  instrument must read and discard a fresh record while waiting for the
+  display. Files must still load, and there must be no instrument commit.
+  The ten normal boots supply the timing series in `virtual-boot.tsv`.
+
+The last column measures from PID 1 to the **last** of three milestones in
+the guest. Those are the first valid instrument commit, Files completing
+its initial directory read, and init opening a recognized input device.
+It excludes on-demand Home startup and subsequent app switching. The
+screen capture separately proves that the first image reached the virtual
+display. These tests exercise a page change on release. They do not
+establish a 20 ms touch-to-light latency.
 
 The guest clock begins in Linux. The host timer begins before launching QEMU
 and includes emulator startup, guest execution and screen capture. Neither

@@ -1,14 +1,20 @@
 # cheap-phone-os
 
-A working root for a cheap-phone Android operating system based on the Android Open Source Project.
+A native Linux boot experiment for inexpensive phones, with separate AOSP
+mirrors for source and hardware research.
 
 ## First reference application
 
-[Accelerometer](instruments/accelerometer/README.md) boots directly as the
-first Linux process. The MIRO A1 target is a fresh, correct measurement on
-the lit display within one second of pressing power from off. The virtual
-test boots a generic ARM kernel with replayed input and checks the actual
-virtual display. Physical A1 timing remains unknown.
+A small native init starts [Accelerometer](instruments/accelerometer/README.md)
+first, then a read-only Files browser. Swipe up to start Home. These programs
+use C, Linux system calls and direct display buffers. They need no Java,
+Android services or shared libraries.
+
+The MIRO A1 target is a fresh, correct measurement on a lit screen within
+one second of pressing power from off. The virtual ARM test checks the
+display, tilt, missing sensor and touch navigation. [Firmware and physical
+display startup](hardware/miro-a1/display-startup.md) remain unmeasured
+on the A1.
 
 ## Upstream
 

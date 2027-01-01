@@ -68,16 +68,21 @@ void os_unmap(void *ptr, unsigned size)
     invoke(__NR_munmap, (long)ptr, size, 0, 0, 0, 0);
 }
 
-static int console = -1;
+static const int console = 1;
 int mount_devices(void)
 {
     if (invoke(__NR_getpid, 0, 0, 0, 0, 0, 0) != 1)
         return 0;
     const char fs[] = "devtmpfs";
     long result = invoke(__NR_mount, (long)fs, (long)"/dev", (long)fs, 2, 0, 0);
-    console = os_open("/dev/console", 1 | 0400); /* O_WRONLY | O_NOCTTY */
-    if (console < 0)
-        console = 1; /* inherit initial kernel console when available */
+    int fd = os_open("/dev/console", 2 | 0400); /* O_RDWR | O_NOCTTY */
+    if (fd < 0)
+        return 0;
+    for (int i = 0; i < 3; ++i)
+        if (invoke(__NR_dup2, fd, i, 0, 0, 0, 0) < 0)
+            return 0;
+    if (fd > 2)
+        os_close(fd);
     return result == 0;
 }
 
@@ -99,20 +104,65 @@ uint64_t now_ns(void)
     return 0;
 }
 
-void sleep_ms(unsigned ms)
+/* A negative timeout blocks. Commands wake even a hidden application. */
+void os_wait(int fd, int timeout_ms)
 {
-    struct time64 wide = { ms / 1000, ms % 1000 * 1000000 };
-    if (invoke(__NR_clock_nanosleep_time64, 1 /* CLOCK_MONOTONIC */, 0,
-               (long)&wide, 0, 0, 0) == -38) {
-        struct time32 old = { wide.seconds, wide.ns };
-        invoke(__NR_nanosleep, (long)&old, 0, 0, 0, 0, 0);
+    struct { int fd; short events, revents; } desc = { fd, 1 /* POLLIN */, 0 };
+    invoke(__NR_poll, (long)&desc, 1, timeout_ms, 0, 0, 0);
+}
+
+long os_entries(int fd, void *ptr, unsigned size)
+{
+    return invoke(__NR_getdents64, fd, (long)ptr, size, 0, 0, 0);
+}
+
+long os_pid(void)
+{
+    return invoke(__NR_getpid, 0, 0, 0, 0, 0, 0);
+}
+
+/* A single writer and a single reader per pipe. Each packet fits PIPE_BUF. */
+int os_send(int fd, struct command message)
+{
+    return invoke(__NR_write, fd, (long)&message, sizeof message, 0, 0, 0) == sizeof message;
+}
+
+int os_receive(struct command *message)
+{
+    return os_read(0, message, sizeof *message) == sizeof *message;
+}
+
+long os_start(const char *path, int *sender)
+{
+    int ends[2];
+    if (invoke(__NR_pipe2, (long)ends, 02000000 | 04000, 0, 0, 0, 0) < 0)
+        return -1; /* O_CLOEXEC | O_NONBLOCK */
+    long pid = invoke(__NR_fork, 0, 0, 0, 0, 0, 0);
+    if (!pid) {
+        const char *argv[] = { path, NULL };
+        const char *envp[] = { NULL };
+        if (invoke(__NR_dup2, ends[0], 0, 0, 0, 0, 0) == 0)
+            invoke(__NR_execve, (long)path, (long)argv, (long)envp, 0, 0, 0);
+        mark("exec_failed", now_ns());
+        invoke(__NR_exit, 127, 0, 0, 0, 0, 0);
+        __builtin_unreachable();
     }
+    os_close(ends[0]);
+    if (pid < 0)
+        os_close(ends[1]);
+    else
+        *sender = ends[1];
+    return pid;
+}
+
+long os_reap(void)
+{
+    int status;
+    return invoke(__NR_wait4, -1, (long)&status, 1 /* WNOHANG */, 0, 0, 0);
 }
 
 void mark(const char *event, uint64_t ns)
 {
-    if (console < 0)
-        return;
     char line[96] = "accel ";
     unsigned n = 6;
     while (*event && n < 70)

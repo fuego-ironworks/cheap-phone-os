@@ -1,0 +1,4 @@
+name: Accelerometer
+path: /accelerometer
+icon: gauge
+accent: "#95e5cb"
