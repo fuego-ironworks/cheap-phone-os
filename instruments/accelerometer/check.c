@@ -26,6 +26,12 @@ int screen_present(void)
     return 1;
 }
 
+int screen_submit(uint64_t timestamp)
+{
+    assert(timestamp && timestamp <= time_ns);
+    return screen_present();
+}
+
 static void capture(const char *name)
 {
     FILE *file = fopen(name, "wb");

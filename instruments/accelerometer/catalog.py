@@ -1,4 +1,4 @@
-"""Compile two trusted four-line YAML mappings into a freestanding C header."""
+"""Compile trusted trusted four-line YAML mappings into a freestanding C header."""
 from itertools import groupby
 from math import ceil, cos, hypot, radians, sin, sqrt
 from pathlib import Path
@@ -10,8 +10,8 @@ def manifest(stem):
     source = Path(__file__).with_name(stem + ".yaml")
     # Strict YAML subset. The executable must be the corresponding ramdisk file.
     match = re.fullmatch(
-        r'name: ([A-Za-z ]{1,16})\npath: (/[a-z]+)\n'
-        r'icon: (gauge|folder)\naccent: "#([a-fA-F0-9]{6})"\n?',
+        r'name: ([A-Za-z ]{1,16})\npath: (/[a-z-]+)\n'
+        r'icon: (gauge|folder|chat)\naccent: "#([a-fA-F0-9]{6})"\n?',
         source.read_text(encoding="ascii"))
     if not match or match[2] != "/" + stem:
         raise ValueError(f"invalid manifest or executable in {source}")
@@ -29,6 +29,9 @@ def arc(x, y, r, start=0, stop=360):
 # Rounded, proportional lettering. Coordinates use a twelve-unit cap height.
 FONT = {
     ' ': (4,),
+    'C': (10, arc(5,6,5,42,317)),
+    'M': (11, [(0,12),(0,0),(5.5,7),(11,0),(11,12)]),
+    'r': (6, [(0,4),(0,12)], [(0,7),(3,4),(6,4)]),
     'A': (10, [(0,12),(5,0),(10,12)], [(2,8),(8,8)]),
     'F': (8, [(0,12),(0,0),(8,0)], [(0,6),(6,6)]),
     'S': (8, [(8,1),(6,0),(3,0)] + arc(3,3,3,90,270)[::-1] +
@@ -91,6 +94,11 @@ def raster(name, icon, page):
         stroke([(360,576),(418,535)], 10, 2)
         disk(360, 576, 24, 2)
         disk(360, 576, 7, 1)
+    elif icon == "chat":
+        stroke([(274,479),(446,479),(446,590),(354,590),(296,632),
+                (296,590),(274,590),(274,479)], 14, 2)
+        for x in (318,360,402):
+            disk(x,535,10,2)
     else:
         stroke([(271,490),(328,490),(350,512),(449,512)], 19, 2)
         for y in range(490, 512):
@@ -101,13 +109,13 @@ def raster(name, icon, page):
         stroke([(252,528),(468,528)], 6, 1)
     label(name, 785, 4.5, 3)
     label("Tap to open", 891, 2.5, 4)
-    for i in range(2):
-        x = 328 + i*64
+    for i in range(3):
+        x = 296 + i*64
         if i == page:
             stroke([(x-14,1108),(x+14,1108)], 8, 1)
         else:
             disk(x, 1108, 8, 5)
-    label("Swipe left" if page == 0 else "Swipe right", 1162, 2.25, 4)
+    label(("Swipe left", "Swipe left   Swipe right", "Swipe right")[page], 1162, 2.0, 4)
 
     for y, row in enumerate(rows):
         x = 0
@@ -123,13 +131,13 @@ def raster(name, icon, page):
 
 
 def compile_catalog(output):
-    apps = [manifest(stem) for stem in ("accelerometer", "files")]
+    apps = [manifest(stem) for stem in ("accelerometer", "material-files", "fastchat")]
     output.mkdir(parents=True, exist_ok=True)
     with (output / "catalog.h").open("w", encoding="ascii") as out:
         def emit(line):
             print(line, file=out)
         emit("#ifndef CHEAP_PHONE_CATALOG_H\n#define CHEAP_PHONE_CATALOG_H")
-        emit("#define ACCEL_PAGE 0\n#define FILES_PAGE 1\n#define APP_COUNT 2")
+        emit("#define ACCEL_PAGE 0\n#define FILES_PAGE 1\n#define CHAT_PAGE 2\n#define APP_COUNT 3")
         emit("static const char *const app_paths[APP_COUNT] = { " +
              ", ".join(f'"{app[1]}"' for app in apps) + " };")
         emit("#define HOME_BG 0xff15171bu")
@@ -143,7 +151,7 @@ def compile_catalog(output):
             for run in raster(name, icon, i):
                 emit("    {%d,%d,%d,%d}," % run)
             emit("    {0,0,0,0}\n};")
-        emit("static const struct home_run *const home_pages[APP_COUNT] = { page_0, page_1 };")
+        emit("static const struct home_run *const home_pages[APP_COUNT] = { page_0, page_1, page_2 };")
         emit("#endif")
 
 

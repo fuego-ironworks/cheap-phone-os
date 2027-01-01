@@ -6,8 +6,8 @@
 #include "sys.h"
 #include "touch.h"
 
-static int fd = -1;
-static struct {
+static int fd = -1, watch = -1;
+static struct pointer {
     struct input_absinfo x, y;
     int axes, button, slot, down, held, moved, start_x, start_y;
 } p;
@@ -17,35 +17,122 @@ static int bit(const unsigned char *bits, unsigned code)
     return bits[code / 8] & (1u << (code % 8));
 }
 
-static int identify(int dev)
+enum { UNSUITABLE, ABSOLUTE, DIRECT };
+
+static int identify(int dev, struct pointer *trial)
 {
     unsigned char props[INPUT_PROP_CNT/8] = {0};
     unsigned char keys[KEY_CNT/8] = {0}, axes[ABS_CNT/8] = {0};
     if (os_ioctl(dev, EVIOCGPROP(sizeof props), props) < 0 ||
-        bit(props, INPUT_PROP_ACCELEROMETER) ||
+        bit(props, INPUT_PROP_ACCELEROMETER) || bit(props, INPUT_PROP_BUTTONPAD) ||
+        bit(props, INPUT_PROP_POINTING_STICK) ||
         os_ioctl(dev, EVIOCGBIT(EV_ABS, sizeof axes), axes) < 0 ||
         os_ioctl(dev, EVIOCGBIT(EV_KEY, sizeof keys), keys) < 0)
         return 0;
-    p.slot = p.held = p.down = 0;
     if (bit(axes, ABS_X) && bit(axes, ABS_Y) &&
         (bit(keys, BTN_TOUCH) || bit(keys, BTN_LEFT))) {
-        p.axes = ABS_X;
+        trial->axes = ABS_X;
         /* Some tablets advertise both buttons but emit only one. */
-        p.button = (bit(keys, BTN_TOUCH) ? 1 : 0) | (bit(keys, BTN_LEFT) ? 2 : 0);
+        trial->button = (bit(keys, BTN_TOUCH) ? 1 : 0) | (bit(keys, BTN_LEFT) ? 2 : 0);
     } else if (bit(axes, ABS_MT_POSITION_X) && bit(axes, ABS_MT_POSITION_Y) &&
                bit(axes, ABS_MT_SLOT) && bit(axes, ABS_MT_TRACKING_ID)) {
         struct input_absinfo slot;
         if (os_ioctl(dev, EVIOCGABS(ABS_MT_SLOT), &slot) < 0)
             return 0;
-        p.slot = slot.value;
-        p.axes = ABS_MT_POSITION_X;
-        p.button = 0;
+        trial->slot = slot.value;
+        trial->axes = ABS_MT_POSITION_X;
     } else {
         return 0;
     }
-    return os_ioctl(dev, EVIOCGABS(p.axes), &p.x) == 0 &&
-           os_ioctl(dev, EVIOCGABS(p.axes + 1), &p.y) == 0 &&
-           p.x.maximum > p.x.minimum && p.y.maximum > p.y.minimum;
+    if (os_ioctl(dev, EVIOCGABS(trial->axes), &trial->x) ||
+        os_ioctl(dev, EVIOCGABS(trial->axes + 1), &trial->y) ||
+        trial->x.maximum <= trial->x.minimum || trial->y.maximum <= trial->y.minimum)
+        return UNSUITABLE;
+    return bit(props, INPUT_PROP_DIRECT) ? DIRECT : ABSOLUTE;
+}
+
+/* Probe only event<number> entries. Numbering can have holes or
+ * exceed 31, and devtmpfs need not list the touchscreen first. */
+static int probe(const unsigned char *name, unsigned room)
+{
+    enum { prefix = sizeof "event" - 1, base = sizeof "/dev/input/" - 1 };
+    char path[base + prefix + 10 + 1] = "/dev/input/event";
+    for (unsigned i = 0; i < prefix; ++i)
+        if (i >= room || name[i] != (unsigned char)path[base + i])
+            return 0;
+    unsigned n = prefix;
+    while (n < room && name[n]) {
+        if (base + n >= sizeof path - 1 || name[n] < '0' || name[n] > '9')
+            return 0;
+        path[base + n] = name[n];
+        ++n;
+    }
+    if (n == prefix || n == room)
+        return 0;
+    int dev = (int)os_open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (dev < 0)
+        return 0;
+    struct pointer trial = {0};
+    int kind = identify(dev, &trial);
+    /* Keep an absolute tablet as fallback for QEMU, prefer a direct screen. */
+    if (kind == DIRECT || (kind == ABSOLUTE && fd < 0)) {
+        if (fd >= 0)
+            os_close(fd);
+        fd = dev;
+        p = trial;
+    } else {
+        os_close(dev);
+    }
+    return kind == DIRECT;
+}
+
+static void discover(void)
+{
+    /* Subscribe before enumerating, so arrivals during the scan wake poll.
+     * Reopening on notification also handles overflow and directory removal.
+     * A timeout covers absent watches, unseen changes and transient failures. */
+    static uint64_t retry_ns;
+    uint64_t now = now_ns();
+    unsigned char buf[1024];
+    if (watch >= 0 && os_read(watch, buf, sizeof buf) != -EAGAIN) {
+        os_close(watch);
+        watch = -1;
+        retry_ns = 0;
+    }
+    if (now && now < retry_ns)
+        return;
+    retry_ns = now + 10000000u;
+    if (watch < 0)
+        watch = os_watch_input();
+    int dir = (int)os_open("/dev/input", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (dir < 0)
+        return;
+    /* Linux getdents64, little-endian. Bound work even under device churn. */
+    for (unsigned batch = 0; batch < 64; ++batch) {
+        long count = os_entries(dir, buf, sizeof buf);
+        if (count <= 0 || count > (long)sizeof buf)
+            break;
+        for (unsigned at = 0; at < (unsigned)count;) {
+            unsigned left = (unsigned)count - at;
+            if (left < 21)
+                goto done;
+            unsigned size = buf[at+16] | (unsigned)buf[at+17] << 8;
+            if (size < 21 || size > left)
+                goto done;
+            unsigned type = buf[at+18]; /* DT_UNKNOWN or DT_CHR */
+            if ((type == 0 || type == 2) && probe(&buf[at+19], size-19))
+                goto done;
+            at += size;
+        }
+    }
+done:
+    os_close(dir);
+    if (fd >= 0) {
+        if (watch >= 0)
+            os_close(watch);
+        watch = -1;
+        retry_ns = 0;
+    }
 }
 
 static int pixel(struct input_absinfo a, int last)
@@ -90,25 +177,14 @@ static int report(unsigned *x, unsigned *y)
 }
 
 int touch_descriptor(void) { return fd; }
+int touch_wait_descriptor(void) { return fd >= 0 ? fd : watch; }
 
 int touch_next(unsigned *x, unsigned *y)
 {
-    if (fd < 0) {
-        /* Probe one node per call, including when devices arrive late. */
-        static unsigned next;
-        char path[] = "/dev/input/event00";
-        unsigned n = next++ % 32, i = sizeof path - 3;
-        if (n >= 10)
-            path[i++] = '0' + n / 10;
-        path[i++] = '0' + n % 10;
-        path[i] = 0;
-        fd = (int)os_open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-        if (fd < 0)
-            return 0;
-        if (!identify(fd))
-            goto disconnect;
-        next = n;
-    }
+    if (fd < 0)
+        discover();
+    if (fd < 0)
+        return 0;
 
     /* Bound work even if a device emits events continuously. */
     for (unsigned i = 0; i < 32; ++i) {

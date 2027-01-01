@@ -1,4 +1,4 @@
-/* First child of init. Only the foreground program owns the display. */
+/* Start the sensor only while this renderer has focus. */
 #include "sys.h"
 #include "live.h"
 #include "screen.h"
@@ -8,7 +8,7 @@ __attribute__((noreturn)) void _start(void)
     uint64_t start = now_ns(), panel = 0;
     struct live state = { .last_ns = start };
     int fd = -1, first = 1, recovering = 0;
-    int active = 1;
+    int active = 0;
     mark("app_ns", start);
     mark("app_pid", os_pid());
     if (!start) {
@@ -16,12 +16,11 @@ __attribute__((noreturn)) void _start(void)
         for (;;)
             os_wait(-1, -1);
     }
-    int unshown = 0, warned_screen = 0, warned_sensor = 0, waiting = 0;
+    int unshown = 0, warned_sensor = 0, waiting = 0;
     for (;;) {
         struct command message;
         while (os_receive(&message)) {
             if (message.op == '-') {
-                screen_close();
                 state.visible = state.painted = 0;
                 active = 0;
                 if (fd >= 0)
@@ -29,6 +28,7 @@ __attribute__((noreturn)) void _start(void)
                 fd = -1;
             } else if (message.op == '+') {
                 active = 1;
+                panel = 0;
                 state.last_ns = now_ns();
             }
         }
@@ -45,10 +45,6 @@ __attribute__((noreturn)) void _start(void)
         }
         struct sample s;
         if (!screen_open()) {
-            if (!warned_screen) {
-                mark("missing_screen", now_ns());
-                warned_screen = 1;
-            }
             /* Report a working source independently of the panel. Discard
              * this record. Only a fresh read after screen_open may draw. */
             if (fd >= 0 && !unshown && os_read(fd, &s, sizeof s) == sizeof s &&

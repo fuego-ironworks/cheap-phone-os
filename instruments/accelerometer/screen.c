@@ -146,7 +146,7 @@ int screen_open(void)
     char path[] = "/dev/dri/card0";
     for (char digit = '0'; digit <= '3'; digit++) {
         path[sizeof path - 2] = digit;
-        card = (int)os_open(path, 2); /* O_RDWR */
+        card = (int)os_open(path, 2 | 02000000); /* O_RDWR | O_CLOEXEC */
         if (card < 0)
             continue;
         if (find_output() && allocate_buffer(&buffers[0]) && allocate_buffer(&buffers[1]))
@@ -177,10 +177,4 @@ int screen_present(void)
     }
     back ^= 1u;
     return 1;
-}
-
-void screen_close(void)
-{
-    if (card >= 0)
-        release_card();
 }
