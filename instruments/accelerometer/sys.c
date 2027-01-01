@@ -110,11 +110,30 @@ uint64_t now_ns(void)
     return 0;
 }
 
-/* A negative timeout blocks. Commands wake even a hidden application. */
+static int release_on_idle;
+
+static void release_pixels(void)
+{
+    /* Only the writer knows that drawing and any outstanding request
+     * have finished. Discard the pixel prefix of this memfd in both
+     * mappings. ARM EABI passes each 64-bit range as low, high.
+     * Unsupported hole punching just retains the old backing. */
+    invoke(__NR_fallocate, FRAME_FD, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+           0, 0, sizeof(((struct frame *)0)->pixels), 0);
+}
+
+/* Hidden renderers already wait on their command pipe. Give a quick
+ * refocus a chance to reuse the pages. One timeout, then sleep indefinitely.
+ * Poll errors and incoming commands never authorize a discard. */
 void os_wait(int fd, int timeout_ms)
 {
     struct { int fd; short events, revents; } desc = { fd, 1 /* POLLIN */, 0 };
-    invoke(__NR_poll, (long)&desc, 1, timeout_ms, 0, 0, 0);
+    int hidden = release_on_idle && fd == 0 && timeout_ms < 0;
+    long n = invoke(__NR_poll, (long)&desc, 1, hidden ? 1000 : timeout_ms, 0, 0, 0);
+    if (hidden && n == 0) {
+        release_pixels();
+        release_on_idle = 0;
+    }
 }
 
 long os_entries(int fd, void *ptr, unsigned size)
@@ -205,15 +224,13 @@ int os_receive(struct command *message)
 {
     if (!packet(__NR_read, 0, message, sizeof *message))
         return 0;
-    if (message->op == '+')
+    if (message->op == '+') {
         generation = message->generation;
-    if (message->op == '-' && message->x) {
-        /* Only the writer knows that drawing and any outstanding request
-         * have finished. Discard the pixel prefix of this memfd in both
-         * mappings. ARM EABI passes each 64-bit range as low, high.
-         * Unsupported hole punching just retains the old backing. */
-        invoke(__NR_fallocate, FRAME_FD, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
-               0, 0, sizeof(((struct frame *)0)->pixels), 0);
+        release_on_idle = 0;
+    } else if (message->op == '-') {
+        release_on_idle = message->x == RELEASE_IDLE;
+        if (message->x == RELEASE_NOW)
+            release_pixels();
     }
     return 1;
 }

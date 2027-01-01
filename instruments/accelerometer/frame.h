@@ -10,6 +10,7 @@ struct frame {
     unsigned pixels[720 * 1280];
     unsigned ready;
 };
+enum { KEEP_PIXELS, RELEASE_NOW, RELEASE_IDLE };
 enum { FRAME_PIXELS, CLEAR_READING };
 struct request { uint64_t sample_ns; uint32_t generation, operation; };
 _Static_assert(sizeof(struct request) == 16, "frame request ABI");

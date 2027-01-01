@@ -58,8 +58,10 @@ and a four-byte readiness word. The parent and child map the same backing.
 The file occupies 901 pages when populated on the 4 KiB virtual guest.
 
 After receiving the hide command, the renderer has finished drawing and
-received any outstanding acknowledgement. It punches a hole in the first
-900 pages of its own memory file. The readiness word lives on the last page.
+received any outstanding acknowledgement. It waits on the command pipe for
+one second. A quick refocus cancels the discard. If the wait times out it
+punches a hole in the first 900 pages of its own memory file, then sleeps
+indefinitely. The readiness word lives on the last page.
 The virtual mapping, application state and process survive. The next focus
 requires a full repaint and can incur page faults. Unsupported hole punching
 leaves the old allocation in place. The owner never discards another process's
@@ -189,23 +191,27 @@ rows with blank timing columns.
 
 ## Display cost experiment
 
-After the ordinary boots, [the test](boot_test.py) runs four separate
-`test.display` boots with the same ramdisk. It crosses full or bounded
-copies with retaining or releasing hidden pages. The controls `test.full`
-and `test.keep` apply only alongside `test.display`. The virtual kernel cycles three poses three times at
-half-second intervals. The host compares every image with the existing
+After the ordinary boots, [the test](boot_test.py) runs five separate
+`test.display` boots with the same ramdisk. Four cross full or bounded
+copies with retaining or immediately releasing hidden pages. The controls
+`test.full`, `test.keep` and `test.drop` apply only alongside `test.display`.
+The fifth uses the normal one-second delay. The virtual kernel cycles
+three poses three times at half-second intervals. The host compares every image with the existing
 reference pixels, then exercises the same 16 navigation actions. The probe
 requires one display acquisition, 25 commits, no stalled handoff clear and
 an idle snapshot of 904 resident renderer pages after visiting all four
 programs (3,604 with retention). Read `full-keep.log`, `bands-drop.log`,
-`bands-keep.log` and `full-drop.log` in the workflow artifact. An earlier
+`bands-keep.log`, `full-drop.log` and `bands-idle.log` in the workflow
+artifact. The last probe then checks four more frames, including the
+original FastChat draft after its hidden pixels were released. An earlier
 control with the original renderer and frame layout is
 [the instrumentation commit](https://github.com/fuego-ironworks/cheap-phone-os/commit/6384e2a6ee91cc286202bc1e81b719ca6cb6a58f).
 
 The trace records pitch and allocation bytes per KMS slot, resident pages
 per new file and summed across live files using mincore, bytes per transfer
 and guest time around the copy loop. The later snapshot runs on a subsequent
-event-loop turn at least 50 ms after a commit. The six switch intervals
+event-loop turn at least 50 ms after a commit (1.25 s for the delayed
+policy). The six switch intervals in the common sequence
 begin at focus entry and end after the blocking KMS call. Serial diagnostics
 perturb this separate run. Host timings use ordinary memory and omit IPC
 and KMS. Neither experiment establishes physical bandwidth or visibility.

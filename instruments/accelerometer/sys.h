@@ -15,7 +15,7 @@ int os_watch_input(void);
 int os_regular(int fd);
 int os_mount_files(void);
 int os_boot_options(char *buffer, unsigned capacity);
-/* On hide ('-'), x asks the renderer to release its pixel backing. */
+/* On hide ('-'), x selects the pixel retention policy in frame.h. */
 struct command { unsigned short op, x, y; uint32_t generation; };
 struct poll_slot { int fd; short events, revents; };
 void os_poll(struct poll_slot *slots, unsigned count, int timeout);

@@ -28,10 +28,20 @@ class Controls(unittest.TestCase):
                         f"resident_pages {901 if i < 9 else 902 if i < 12 else 903 if i < 16 else 904}"]
         serial = trace(*records, "idle_pages 904")
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(boot.display_costs(serial, False, False), 18*3686400 + 7*984960)
+            self.assertEqual(boot.display_costs(serial, False, "drop"), 18*3686400 + 7*984960)
             control = serial.replace("idle_pages 904", "idle_pages 3604").replace(
                 "copy_bytes 984960", "copy_bytes 3686400")
-            self.assertEqual(boot.display_costs(control, True, True), 25*3686400)
+            self.assertEqual(boot.display_costs(control, True, "keep"), 25*3686400)
+            extra = "".join(trace(f"focus_ns {i*100+1}", f"commit_ns {i*100+50}",
+                                  f"renderer {renderer}", "copy_bytes 3686400", "copy_ns 5",
+                                  "resident_pages 2704") for i, renderer in enumerate([3, 3, 3, 2], 25))
+            extra += trace("idle_pages 904")
+            idle = serial.replace("resident_pages 902", "resident_pages 1802")
+            self.assertEqual(boot.display_costs(idle+extra, False, "idle"), 22*3686400 + 7*984960)
+            with self.assertRaises(RuntimeError):
+                boot.display_costs(serial+extra, False, "idle")
+            with self.assertRaises(RuntimeError):
+                boot.display_costs(idle.removesuffix(trace("idle_pages 904"))+extra, False, "idle")
         for bad in (serial.replace("pitch_bytes 2880", "pitch_bytes 3000", 1),
                     serial.replace("copy_bytes 984960", "copy_bytes 3686400", 1),
                     serial.replace("idle_pages 904", "idle_pages 3604"),
@@ -39,7 +49,7 @@ class Controls(unittest.TestCase):
                     serial + trace("pending_clear_ns 5"), serial + trace("skipped_request 0"),
                     serial + trace("renderer 0"), serial[:-2]):
             with self.assertRaises(RuntimeError):
-                boot.display_costs(bad, False, False)
+                boot.display_costs(bad, False, "drop")
 
     def test_missing_device_never_presents(self):
         cases = {

@@ -37,8 +37,9 @@ int screen_present(void) { if (fail) return 0; ++flips; return 1; }
 
 int main(void)
 {
-    assert(first_program("test.keep test.full") == ACCEL_PAGE && !trace_keep && !trace_full);
-    assert(first_program("test.keep test.display test.full") == ACCEL_PAGE && trace_keep && trace_full);
+    assert(first_program("test.keep test.full") == ACCEL_PAGE && retention == RELEASE_IDLE && !trace_full);
+    assert(first_program("test.keep test.display test.full") == ACCEL_PAGE && retention == KEEP_PIXELS && trace_full);
+    assert(first_program("test.display test.drop") == ACCEL_PAGE && retention == RELEASE_NOW);
     assert(first_program("test.display") == ACCEL_PAGE && trace_display);
     assert(first_program("test.displayX") == ACCEL_PAGE && !trace_display);
     assert(first_program("cheap.first=home") == HOME);
@@ -62,7 +63,7 @@ int main(void)
     assert(foreground == CHAT_PAGE && cold_swipes == 1);
     full = 0;
     route('U', 0, 0);
-    assert(started == 2 && last[CHAT_PAGE].op == '-' && last[CHAT_PAGE].x && last[HOME].x == CHAT_PAGE);
+    assert(started == 2 && last[CHAT_PAGE].op == '-' && last[CHAT_PAGE].x == RELEASE_IDLE && last[HOME].x == CHAT_PAGE);
     assert(present(CHAT_PAGE, old) == SUPERSEDED);
     assert(!visible && clear_at);
     clear_stalled_handoff();

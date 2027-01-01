@@ -13,7 +13,8 @@ static unsigned foreground = NONE, page;
 static uint32_t generation;
 static int display, public_disk, visible;
 static uint64_t clear_at;
-static int trace_display, trace_full, trace_keep;
+static int trace_display, trace_full;
+static unsigned retention;
 static uint64_t sample_pages_at;
 static unsigned seeded; /* consecutive acknowledged poses in this view, capped at two */
 
@@ -31,7 +32,8 @@ static unsigned first_program(const char *line)
 {
     unsigned result = ACCEL_PAGE;
     int seen = 0, volumes = 0;
-    public_disk = trace_display = trace_full = trace_keep = 0;
+    public_disk = trace_display = trace_full = 0;
+    retention = RELEASE_IDLE;
     while (*line) {
         if (*line <= ' ') {
             ++line;
@@ -47,7 +49,9 @@ static unsigned first_program(const char *line)
         if (end-line == 9 && prefix(line, "test.full"))
             trace_full = 1;
         if (end-line == 9 && prefix(line, "test.keep"))
-            trace_keep = 1;
+            retention = KEEP_PIXELS;
+        if (end-line == 9 && prefix(line, "test.drop"))
+            retention = RELEASE_NOW;
         int n = prefix(line, "cheap.first=");
         if (n) {
             result = HOME;
@@ -67,7 +71,8 @@ static unsigned first_program(const char *line)
     }
     /* Controls apply only to the separate measured replay. */
     trace_full &= trace_display;
-    trace_keep &= trace_display;
+    if (!trace_display)
+        retention = RELEASE_IDLE;
     return result;
 }
 
@@ -103,7 +108,7 @@ static int focus(unsigned target, unsigned selection)
         publish_status();
     }
     int switching = foreground != NONE && foreground != target && children[foreground].pid;
-    if (switching && !send(foreground, '-', !trace_keep, 0, generation))
+    if (switching && !send(foreground, '-', retention, 0, generation))
         return 0;
     if (!send(target, '+', selection, target == FILES_PAGE && public_disk, generation+1)) {
         if (switching)
@@ -211,7 +216,7 @@ static int present(unsigned target, struct request request)
             mark("resident_pages", resident_pages());
             /* A hidden client may still be finishing its previous request.
              * Sample again on an idle turn without delaying the ack. */
-            sample_pages_at = now_ns() + 50000000;
+            sample_pages_at = now_ns() + (retention == RELEASE_IDLE ? 1250000000 : 50000000);
         }
         visible = 1;
         clear_at = 0;
