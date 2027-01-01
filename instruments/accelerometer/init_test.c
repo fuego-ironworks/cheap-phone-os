@@ -6,7 +6,7 @@
 #undef _start
 
 static struct frame frames[COUNT];
-static unsigned slots[2][1280 * 724], started, flips;
+static unsigned slots[2][1280 * 724], started, flips, cold_swipes;
 static uint64_t tick;
 static struct command last[COUNT];
 static int fail, full;
@@ -24,6 +24,11 @@ long os_frame_pages(struct frame *frame) { (void)frame; assert(0); }
 uint64_t now_ns(void) { uint64_t t = clock_ns; clock_ns += tick; return t; }
 void mark(const char *key, uint64_t value)
 {
+    if (!strcmp(key, "home_swipe_ns")) {
+        assert(!children[HOME].pid && value == clock_ns);
+        ++cold_swipes;
+        return;
+    }
     assert(value && ((fail && !strcmp(key, "commit_failed")) ||
            (full && !strcmp(key, "send_failed")) || !strcmp(key, "pending_clear_ns")));
 }
@@ -32,6 +37,8 @@ int screen_present(void) { if (fail) return 0; ++flips; return 1; }
 
 int main(void)
 {
+    assert(first_program("test.keep test.full") == ACCEL_PAGE && !trace_keep && !trace_full);
+    assert(first_program("test.keep test.display test.full") == ACCEL_PAGE && trace_keep && trace_full);
     assert(first_program("test.display") == ACCEL_PAGE && trace_display);
     assert(first_program("test.displayX") == ACCEL_PAGE && !trace_display);
     assert(first_program("cheap.first=home") == HOME);
@@ -52,10 +59,10 @@ int main(void)
     struct request old = {0, generation, 0};
     full = 1;
     route('U', 0, 0);
-    assert(foreground == CHAT_PAGE);
+    assert(foreground == CHAT_PAGE && cold_swipes == 1);
     full = 0;
     route('U', 0, 0);
-    assert(started == 2 && last[CHAT_PAGE].op == '-' && last[HOME].x == CHAT_PAGE);
+    assert(started == 2 && last[CHAT_PAGE].op == '-' && last[CHAT_PAGE].x && last[HOME].x == CHAT_PAGE);
     assert(present(CHAT_PAGE, old) == SUPERSEDED);
     assert(!visible && clear_at);
     clear_stalled_handoff();
@@ -86,6 +93,7 @@ int main(void)
     assert(present(HOME, (struct request){0, generation, 0}) == COMMITTED);
     route('T', 0, 0);
     assert(foreground == FILES_PAGE && started == 3 && !children[ACCEL_PAGE].pid);
+    assert(cold_swipes == 1); /* Home already exists on the later attempts. */
 
     assert(focus(ACCEL_PAGE, ACCEL_PAGE) && started == 4);
     struct request pose = {clock_ns, generation, FRAME_PIXELS};

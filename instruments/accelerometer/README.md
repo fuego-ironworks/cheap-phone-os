@@ -88,10 +88,13 @@ with equal privileges. The descriptors are a cooperation protocol, not a
 sandbox. No Android takeover is implemented.
 
 [Touch discovery](touch.c) subscribes to changes in `/dev/input` before
-scanning the actual event names. A direct screen is preferred over a
-compatible absolute tablet during the scan. An absent directory or missing
-inotify support uses a 10 ms retry between scans. A disconnect or lost
-event stream discards partial gestures and reopens input. The supported
+scanning the actual event names. PID 1 accepts a compatible absolute
+tablet while waiting for a direct screen. It polls both the tablet and
+directory watch. If a screen arrives, it discards any unfinished tablet
+gesture and switches to the screen. An unrelated arrival leaves the current
+gesture intact. With no pointer it retries every 10 ms. With a tablet it
+also rescans after one second, or 250 ms without a watch. A disconnect
+or lost event stream discards partial gestures and reopens input. The supported
 pointer is an absolute device or slot zero on a type B screen in portrait
 orientation. Only complete gestures are delivered.
 
@@ -154,19 +157,50 @@ Generated output goes under `_/out/accelerometer`.
   Additional cases cover absent and delayed sensors, absent display,
   FastChat typing and draft retention without sensor or disk, direct
   Material Files navigation with no sensor, directory reading without
-  display, a missing disk and launching from the touch picker. Host and guest captures must agree byte for
-  byte. Normal application switches must not reopen the display.
+  display, a missing disk and launching from the touch picker. Host and
+  guest captures must agree byte for byte. Normal application switches
+  must not reopen the display.
+
+### Comparing the three programs
+
+After these 18 cases the test starts 36 fresh VMs. Each triplet boots
+all three programs. All six orders run twice. The guest kernel, ramdisk,
+display, tablet, replay sensor and read-only disk stay the same. Only
+`cheap.first` changes. In each VM the test waits for input discovery and
+the first usable frame, compares every pixel, swipes up once, then checks
+the matching Home card and its acknowledgment. The test fails if another
+program started early or the display was acquired twice.
+
+Use the 36 `matched-` rows in `boot-attempts.tsv` from a complete passing
+run. Each program has 12 samples. The missing-device controls have separate
+rows with blank timing columns.
+
+- `guest_pid1_to_commit_ns` ends when the renderer records acknowledgment of
+  the first reading, empty draft or loaded directory. A storage waiting
+  screen does not qualify. `guest_pid1_to_frame_and_input_ns` ends at the
+  later of that event and input discovery.
+- `guest_swipe_to_home_commit_ns` runs from PID 1 recognizing the completed
+  swipe to Home recording its first acknowledgment. It includes the trace
+  write and launching Home. It excludes motion, input delivery and display
+  scanout. Typing and opening a folder remain separate functional checks.
+- `host_launch_to_verified_ready_pixels_ns` includes launching QEMU, waiting
+  for both markers and verifying the first screenshot. Keep host and guest
+  intervals separate.
 
 ## Display cost experiment
 
-After the ordinary boots, [the test](boot_test.py) runs one separate
-`test.display` boot. The virtual kernel cycles three poses three times at
+After the ordinary boots, [the test](boot_test.py) runs four separate
+`test.display` boots with the same ramdisk. It crosses full or bounded
+copies with retaining or releasing hidden pages. The controls `test.full`
+and `test.keep` apply only alongside `test.display`. The virtual kernel cycles three poses three times at
 half-second intervals. The host compares every image with the existing
 reference pixels, then exercises the same 16 navigation actions. The probe
 requires one display acquisition, 25 commits, no stalled handoff clear and
 an idle snapshot of 904 resident renderer pages after visiting all four
-programs. Read `display.log` in the workflow artifact. The full-copy control
-is [the instrumentation commit](https://github.com/fuego-ironworks/cheap-phone-os/commit/6384e2a6ee91cc286202bc1e81b719ca6cb6a58f).
+programs (3,604 with retention). Read `full-keep.log`, `bands-drop.log`,
+`bands-keep.log` and `full-drop.log` in the workflow artifact. An earlier
+control with the original renderer and frame layout is
+[the instrumentation commit](https://github.com/fuego-ironworks/cheap-phone-os/commit/6384e2a6ee91cc286202bc1e81b719ca6cb6a58f).
 
 The trace records pitch and allocation bytes per KMS slot, resident pages
 per new file and summed across live files using mincore, bytes per transfer
@@ -180,7 +214,7 @@ and KMS. Neither experiment establishes physical bandwidth or visibility.
 
 `boot-attempts.tsv` records each attempt, including failures and incomplete
 runs. `virtual-boot.tsv` contains ten ordinary instrument trials only after
-all controls pass. The storage field describes attached hardware. An actual
+all 54 boots pass. The storage field describes attached hardware. An actual
 directory read requires `files_ready_ns`. PID 1 no longer launches Files
 during ordinary Accelerometer timing. The timing table replaces the old
 Files-ready column with `guest_pid1_to_display_open_ns`. The last milestone

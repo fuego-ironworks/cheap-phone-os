@@ -207,7 +207,7 @@ int os_receive(struct command *message)
         return 0;
     if (message->op == '+')
         generation = message->generation;
-    if (message->op == '-') {
+    if (message->op == '-' && message->x) {
         /* Only the writer knows that drawing and any outstanding request
          * have finished. Discard the pixel prefix of this memfd in both
          * mappings. ARM EABI passes each 64-bit range as low, high.

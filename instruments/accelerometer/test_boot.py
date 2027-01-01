@@ -1,7 +1,9 @@
 """Host regression tests. The separate QEMU job supplies the actual boots."""
-from contextlib import redirect_stdout
+from collections import Counter
+from contextlib import chdir, redirect_stdout
 import csv
 import io
+import itertools
 import os
 from pathlib import Path
 import tempfile
@@ -26,7 +28,10 @@ class Controls(unittest.TestCase):
                         f"resident_pages {901 if i < 9 else 902 if i < 12 else 903 if i < 16 else 904}"]
         serial = trace(*records, "idle_pages 904")
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(boot.display_costs(serial), 18*3686400 + 7*984960)
+            self.assertEqual(boot.display_costs(serial, False, False), 18*3686400 + 7*984960)
+            control = serial.replace("idle_pages 904", "idle_pages 3604").replace(
+                "copy_bytes 984960", "copy_bytes 3686400")
+            self.assertEqual(boot.display_costs(control, True, True), 25*3686400)
         for bad in (serial.replace("pitch_bytes 2880", "pitch_bytes 3000", 1),
                     serial.replace("copy_bytes 984960", "copy_bytes 3686400", 1),
                     serial.replace("idle_pages 904", "idle_pages 3604"),
@@ -34,7 +39,7 @@ class Controls(unittest.TestCase):
                     serial + trace("pending_clear_ns 5"), serial + trace("skipped_request 0"),
                     serial + trace("renderer 0"), serial[:-2]):
             with self.assertRaises(RuntimeError):
-                boot.display_costs(bad)
+                boot.display_costs(bad, False, False)
 
     def test_missing_device_never_presents(self):
         cases = {
@@ -137,6 +142,87 @@ class Controls(unittest.TestCase):
                 boot.check_late_sensor(bad)
 
 
+class MatchedBoots(unittest.TestCase):
+    launch = {
+        "accelerometer": trace("first_page 0", "app_ns 11", "app_pid 2", "unshown_sample_ns 12",
+                               "buffers_ns 14", "sample_ns 15", "first_commit_ns 19"),
+        "fastchat": trace("first_page 2", "chat_ns 11", "chat_pid 2", "chat_commit_ns 19"),
+        "material-files": trace("first_page 1", "files_ns 11", "files_pid 2", "storage_wait_ns 12",
+                                "files_wait_commit_ns 14", "files_ready_ns 17", "files_commit_ns 19"),
+    }
+    devices = trace("pid1_ns 10", "display_open_ns 13", "input_ready_ns 20")
+    swipe = trace("home_swipe_ns 23", "home_ns 27", "home_commit_ns 31")
+
+    def test_balanced_fresh_launches_and_identical_devices(self):
+        trials = boot.matched_boots()
+        self.assertEqual(len(set(map(str, trials))), 36)
+        programs = [trial.program for trial in trials]
+        self.assertEqual(Counter(tuple(programs[i:i+3]) for i in range(0, len(programs), 3)),
+                         Counter(list(itertools.permutations(self.launch)) * 2))
+        commands = []
+        with tempfile.TemporaryDirectory() as directory, chdir(directory), \
+                patch.object(boot.subprocess, "Popen") as popen, patch.object(boot, "command"), \
+                patch.object(boot, "verify_matched", side_effect=lambda *args: {}), \
+                patch.object(boot, "log") as log, \
+                redirect_stdout(io.StringIO()):
+            popen.return_value.__enter__.return_value.poll.return_value = None
+            for trial in trials[:3]:
+                log.return_value = self.devices + self.launch[trial.program] + self.swipe
+                row = boot.boot("kernel", trial)
+                self.assertEqual(row["guest_pid1_to_commit_ns"], 9)
+                self.assertEqual(row["guest_pid1_to_frame_and_input_ns"], 10)
+                self.assertEqual(row["guest_swipe_to_home_commit_ns"], 8)
+                args = popen.call_args.args[0].copy()
+                selector = "cheap.first=" + trial.program
+                self.assertIn(selector, args[-1].split())
+                self.assertNotIn("test.no_accelerometer", args[-1])
+                self.assertIn("virtio-blk-device,drive=public", args)
+                args[-1] = args[-1].replace(selector, "cheap.first=...")
+                args[args.index("-serial") + 1] = "file:..."
+                commands.append(args)
+        self.assertEqual(commands, [commands[0]] * 3)
+
+    def test_first_swipe_requires_pixels_and_complete_ack(self):
+        vm = Mock()
+        vm.poll.return_value = None
+        for program, cards in (("accelerometer", ("a1", "home")), ("fastchat", ("chat", "home-chat")),
+                               ("material-files", ("files", "home-files"))):
+            before = self.devices + self.launch[program]
+            after = before + self.swipe
+            with patch.object(boot, "log", side_effect=[before, before, after[:-1], after]) as log, \
+                    patch.object(boot, "verifier") as factory:
+                factory.return_value.return_value = 90
+                result = boot.verify_matched(vm, Path("guest.log"), boot.Matched(1, program), 10)
+                self.assertEqual(result["host_launch_to_verified_ready_pixels_ns"], 80)
+                self.assertEqual(log.call_count, 4)
+                calls = factory.return_value.call_args_list
+                self.assertEqual([call.args for call in calls],
+                                 [(cards[0],), (cards[1], 350, 950, (350, 400))])
+
+    def test_invalid_first_frame_or_swipe_never_counts(self):
+        for program, launch in self.launch.items():
+            serial = self.devices + launch + self.swipe
+            with self.assertRaises(RuntimeError):
+                boot.matched_times(serial, program, swiped=False)
+            for bad in (serial[:-1], serial.replace("home_swipe_ns 23", "home_swipe_ns 19"),
+                        serial.replace("home_ns 27", "home_ns 32"), serial.replace("pid1_ns 10", "pid1_ns 12"),
+                        serial + trace("app_pid 3"), serial + trace("chat_commit_ns 30"),
+                        serial + trace("files_ns 22"), serial + trace("display_open_ns 26"),
+                        serial.replace("files_ready_ns 17", "files_ready_ns 21") if program == "material-files"
+                        else serial + trace("files_ready_ns 17")):
+                with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                    boot.matched_times(bad, program, swiped=True)
+
+    def test_files_waiting_frame_requires_a_real_storage_delay(self):
+        serial = self.devices + self.launch["material-files"] + self.swipe
+        for bad in (serial.replace("accel storage_wait_ns 12\n", ""),
+                    serial.replace("storage_wait_ns 12", "storage_wait_ns 18"),
+                    serial.replace("files_wait_commit_ns 14", "files_wait_commit_ns 18"),
+                    serial.replace("files_wait_commit_ns 14", "files_wait_commit_ns 12")):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                boot.matched_times(bad, "material-files", swiped=True)
+
+
 def table(name):
     with Path(name).open(newline="") as source:
         return list(csv.DictReader(source, delimiter="\t"))
@@ -161,12 +247,21 @@ class Reports(unittest.TestCase):
         self.assertFalse(any(report.exists() for report in reports))
 
     def test_even_fast_replays_leave_physical_error_unknown(self):
-        with patch.object(boot, "boot", return_value=(30, 20, 10, 1, 2, 3, 10)):
+        def measured(kernel, trial):
+            if isinstance(trial, boot.Matched):
+                return dict.fromkeys(boot.MATCHED_COLUMNS, 5)
+            return (30, 20, 10, 1, 2, 3, 10)
+        with patch.object(boot, "boot", measured):
             boot.run("kernel")
         timings = table("virtual-boot.tsv")
         attempts = table("boot-attempts.tsv")
         self.assertEqual([row["trial"] for row in timings], [str(i) for i in range(1, 11)])
-        self.assertEqual(len(attempts), 18)
+        self.assertEqual(len(attempts), 54)
+        self.assertTrue(all(not row["guest_pid1_to_commit_ns"] for row in attempts[:18]))
+        for row in attempts[18:]:
+            self.assertEqual(row["sensor"], "a1-replay")
+            self.assertEqual(row["storage"], "virtio-ext2-ro-attached")
+            self.assertEqual(row["guest_swipe_to_home_commit_ns"], "5")
         self.assertEqual(attempts[17]["first_program"], "home")
         self.assertEqual([row["first_program"] for row in attempts[13:17]],
                          ["fastchat", "material-files", "material-files", "material-files"])
@@ -209,6 +304,20 @@ class Reports(unittest.TestCase):
         with patch.object(boot, "boot", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             boot.run("kernel")
         self.assertEqual(table("boot-attempts.tsv")[0]["qemu_result"], "INCOMPLETE")
+        self.assertFalse(Path("virtual-boot.tsv").exists())
+
+    def test_failed_final_swipe_invalidates_complete_series(self):
+        def missing_swipe(kernel, trial):
+            if isinstance(trial, boot.Matched):
+                if trial.position == 36:
+                    raise RuntimeError("missing Home")
+                return dict.fromkeys(boot.MATCHED_COLUMNS, 5)
+            return (30, 20, 10, 1, 2, 3, 10)
+        with patch.object(boot, "boot", missing_swipe), self.assertRaisesRegex(RuntimeError, "missing Home"):
+            boot.run("kernel")
+        last = table("boot-attempts.tsv")[-1]
+        self.assertEqual(last["qemu_result"], "FAIL")
+        self.assertEqual(last["guest_swipe_to_home_commit_ns"], "")
         self.assertFalse(Path("virtual-boot.tsv").exists())
 
 

@@ -13,7 +13,7 @@ static unsigned foreground = NONE, page;
 static uint32_t generation;
 static int display, public_disk, visible;
 static uint64_t clear_at;
-static int trace_display;
+static int trace_display, trace_full, trace_keep;
 static uint64_t sample_pages_at;
 static unsigned seeded; /* consecutive acknowledged poses in this view, capped at two */
 
@@ -31,7 +31,7 @@ static unsigned first_program(const char *line)
 {
     unsigned result = ACCEL_PAGE;
     int seen = 0, volumes = 0;
-    public_disk = trace_display = 0;
+    public_disk = trace_display = trace_full = trace_keep = 0;
     while (*line) {
         if (*line <= ' ') {
             ++line;
@@ -44,6 +44,10 @@ static unsigned first_program(const char *line)
             break;
         if (end-line == 12 && prefix(line, "test.display"))
             trace_display = 1;
+        if (end-line == 9 && prefix(line, "test.full"))
+            trace_full = 1;
+        if (end-line == 9 && prefix(line, "test.keep"))
+            trace_keep = 1;
         int n = prefix(line, "cheap.first=");
         if (n) {
             result = HOME;
@@ -61,6 +65,9 @@ static unsigned first_program(const char *line)
             public_disk = ++volumes == 1 && end-line == n+3 && prefix(line+n, "vda");
         line = end;
     }
+    /* Controls apply only to the separate measured replay. */
+    trace_full &= trace_display;
+    trace_keep &= trace_display;
     return result;
 }
 
@@ -96,7 +103,7 @@ static int focus(unsigned target, unsigned selection)
         publish_status();
     }
     int switching = foreground != NONE && foreground != target && children[foreground].pid;
-    if (switching && !send(foreground, '-', 0, 0, generation))
+    if (switching && !send(foreground, '-', !trace_keep, 0, generation))
         return 0;
     if (!send(target, '+', selection, target == FILES_PAGE && public_disk, generation+1)) {
         if (switching)
@@ -127,6 +134,8 @@ static void route(int gesture, unsigned x, unsigned y)
         else if (gesture == 'R' && page)
             focus(HOME, page-1);
     } else if (gesture == 'U') {
+        if (!children[HOME].pid)
+            mark("home_swipe_ns", now_ns());
         focus(HOME, foreground == NONE ? 0 : foreground);
     } else if (foreground != NONE) {
         send(foreground, gesture, x, y, generation);
@@ -183,7 +192,7 @@ static int present(unsigned target, struct request request)
     if (clear)
         clear_surface(dst);
     else
-        bytes = transfer_pixels(dst, src, pose && seeded == 2);
+        bytes = transfer_pixels(dst, src, pose && seeded == 2 && !trace_full);
     uint64_t elapsed = trace_display ? now_ns() - start : 0;
     /* The writer is frozen until acknowledgement. A copy can still take
      * a fresh sample over its deadline. Only a KMS success rotates slots. */
@@ -298,11 +307,12 @@ __attribute__((noreturn)) void _start(void)
             mark("idle_pages", resident_pages());
             sample_pages_at = 0;
         }
-        struct poll_slot slots[COUNT+1];
+        struct poll_slot slots[COUNT+2];
         for (unsigned i = 0; i < COUNT; ++i)
             slots[i] = (struct poll_slot){children[i].pid ? children[i].requests : -1, 1, 0};
-        slots[COUNT] = (struct poll_slot){touch_wait_descriptor(), 1, 0};
-        os_poll(slots, COUNT+1, !listening || !display || clear_at ? 10 : 250);
+        slots[COUNT] = (struct poll_slot){device, 1, 0};
+        slots[COUNT+1] = (struct poll_slot){touch_watch_descriptor(), 1, 0};
+        os_poll(slots, COUNT+2, !listening || !display || clear_at ? 10 : 250);
         for (unsigned i = 0; i < COUNT; ++i) {
             if (!(slots[i].revents & 1))
                 continue;
