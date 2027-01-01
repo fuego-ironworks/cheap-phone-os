@@ -33,6 +33,24 @@ class Controls(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, event):
                 boot.control_ready(cases["no-display"] + trace(event + " 7"), "no-display")
 
+    def test_gesture_sequences_exercise_the_selected_program(self):
+        vm = Mock()
+        vm.poll.return_value = None
+        path = Path("trace.log")
+        serial = trace("input_ready_ns 2", "files_pid 3", "chat_pid 4", "app_pid 5")
+        with patch.object(boot, "verifier") as factory, patch.object(boot, "log", return_value=serial):
+            boot.exercise(vm, path)
+            self.assertEqual(factory.return_value.call_args.args[0], "tilted")
+        for trial, views in [
+            ("fastchat", ["chat", "chat-h", "chat-hi", "home-chat", "chat-hi", "chat-h"]),
+            ("no-storage", ["files-wait", "home-files"]),
+            ("material-files", ["files", "notes", "level"])
+        ]:
+            with patch.object(boot, "verifier") as factory, patch.object(boot, "log"), \
+                    patch.object(boot, "validate_selected", return_value=True):
+                boot.verify_selected(vm, path, trial)
+                self.assertEqual([call.args[0] for call in factory.return_value.call_args_list], views)
+
     def test_picker_delays_app_launch(self):
         menu = trace("first_page 3", "home_ns 3", "home_commit_ns 4")
         boot.validate_picker(menu, opened=False)

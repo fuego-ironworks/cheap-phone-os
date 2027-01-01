@@ -51,6 +51,10 @@ def selected(trial):
     return "accelerometer"
 
 
+def has_volume(trial):
+    return trial not in ("no-storage", "fastchat", "home")
+
+
 def boot(kernel, trial):
     first = selected(trial)
     absent = trial == "no-sensor" or first != "accelerometer"
@@ -69,7 +73,7 @@ def boot(kernel, trial):
             "-global", "virtio-mmio.force-legacy=false",
             *([] if headless else ["-device", "virtio-gpu-device,xres=720,yres=1280,edid=off"]),
             "-device", "virtio-tablet-device",
-            *([] if trial in ("no-storage", "fastchat", "home") else [
+            *([] if not has_volume(trial) else [
                 "-drive", "if=none,id=public,file=public.img,format=raw,readonly=on",
                 "-device", "virtio-blk-device,drive=public"]),
             "-serial", "file:" + str(path), "-qmp", "stdio",
@@ -292,6 +296,14 @@ def validate_picker(serial, opened):
 
 
 def exercise_picker(vm, path):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        times = dict(events(log(path)))
+        if times.get("home_commit_ns") and times.get("input_ready_ns"):
+            break
+        time.sleep(.01)
+    else:
+        raise RuntimeError("picker failed to present or open input")
     verify = verifier(vm, path, "home")
     verify("home")
     validate_picker(log(path), opened=False)
@@ -316,6 +328,24 @@ def verify_selected(vm, path, trial):
     if trial == "files-no-display":
         return
 
+    verify = verifier(vm, path, trial)
+    if trial == "fastchat":
+        verify("chat")
+        verify("chat-h", 432, 1000)
+        verify("chat-hi", 540, 900)
+        verify("home-chat", 350, 950, (350, 400))
+        verify("chat-hi", 360, 540)
+        verify("chat-h", 666, 1100)
+    elif trial == "no-storage":
+        verify("files-wait")
+        verify("home-files", 350, 950, (350, 400))
+    else:
+        verify("files")
+        verify("notes", 360, 266)
+        verify("level", 360, 266)
+
+
+def exercise(vm, path, absent=False):
     verify = verifier(vm, path, "navigation", "touch" if absent else "left")
     if "accel input_ready_ns" not in log(path) or "accel home_ns" in log(path):
         raise RuntimeError("touch missing or Home launched prematurely")
@@ -402,7 +432,7 @@ def scope(trial):
     return dict(execution="full-system", hardware="virtual", evidence="qemu-system",
                 boot="arm-virt-direct-linux",
                 first_program=selected(trial),
-                storage="absent" if trial in ("fastchat", "no-storage") else "virtio-ext2-ro-attached",
+                storage="virtio-ext2-ro-attached" if has_volume(trial) else "absent",
                 sensor="absent" if selected(trial) != "accelerometer" else {"no-sensor": "absent", "late-sensor": "a1-replay-after-1500ms",
                         1: "a1-replay+synthetic-motion"}.get(trial, "a1-replay"),
                 display="absent" if trial in ("no-display", "files-no-display") else "virtio-gpu",
