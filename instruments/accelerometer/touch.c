@@ -30,7 +30,8 @@ static int identify(int dev)
     if (bit(axes, ABS_X) && bit(axes, ABS_Y) &&
         (bit(keys, BTN_TOUCH) || bit(keys, BTN_LEFT))) {
         p.axes = ABS_X;
-        p.button = bit(keys, BTN_TOUCH) ? BTN_TOUCH : BTN_LEFT;
+        /* Some tablets advertise both buttons but emit only one. */
+        p.button = (bit(keys, BTN_TOUCH) ? 1 : 0) | (bit(keys, BTN_LEFT) ? 2 : 0);
     } else if (bit(axes, ABS_MT_POSITION_X) && bit(axes, ABS_MT_POSITION_Y) &&
                bit(axes, ABS_MT_SLOT) && bit(axes, ABS_MT_TRACKING_ID)) {
         struct input_absinfo slot;
@@ -113,21 +114,15 @@ int touch_next(unsigned *x, unsigned *y)
     for (unsigned i = 0; i < 32; ++i) {
         struct input_event e;
         long n = os_read(fd, &e, sizeof e);
-#ifdef TRACE_VIRTUAL_INPUT
-        if (n == sizeof e) {
-            mark("event_type", e.type);
-            mark("event_code", e.code);
-            mark("event_value", (unsigned)e.value);
-        } else if (n != -EAGAIN) {
-            mark("input_error", (unsigned)-n);
-        }
-#endif
         if (n == -EAGAIN || n == -EINTR)
             break;
         if (n != sizeof e || (e.type == EV_SYN && e.code == SYN_DROPPED))
             goto disconnect; /* discard partial gesture and query fresh state */
-        if (e.type == EV_KEY && p.button && e.code == p.button)
-            p.down = e.value != 0;
+        if (e.type == EV_KEY && p.button) {
+            int mask = e.code == BTN_TOUCH ? 1 : e.code == BTN_LEFT ? 2 : 0;
+            if (p.button & mask)
+                p.down = e.value ? p.down | mask : p.down & ~mask;
+        }
         if (e.type == EV_ABS) {
             if (!p.button && e.code == ABS_MT_SLOT)
                 p.slot = e.value;

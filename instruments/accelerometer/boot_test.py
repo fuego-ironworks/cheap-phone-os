@@ -90,13 +90,13 @@ def wait_for_missing(vm, path):
     raise RuntimeError("missing sensor diagnostic absent")
 
 
-def gesture(vm, x, y, end=None):
+def gesture(vm, x, y, end=None, *, contact):
     def position(a, b):
         return [{"type": "abs", "data": {"axis": k, "value": round(v*32767/limit)}}
                 for k, v, limit in [("x", a, 719), ("y", b, 1279)]]
 
     def button(pressed):
-        return {"type": "btn", "data": {"button": "left", "down": pressed}}
+        return {"type": "btn", "data": {"button": contact, "down": pressed}}
 
     command(vm, "input-send-event", events=position(x, y) + [button(True)])
     if end:
@@ -108,7 +108,7 @@ def exercise(vm, path, absent=False):
     def verify(view, *touch):
         expected = Path(view + ".ppm").read_bytes()
         output = Path("guest-" + view + ".ppm")
-        gesture(vm, *touch)
+        gesture(vm, *touch, contact="touch" if absent else "left")
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
             log(path)

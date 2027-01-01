@@ -37,8 +37,10 @@ long os_ioctl(int fd, unsigned long request, void *arg)
         if (device == SENSOR)
             set_bit(arg, INPUT_PROP_ACCELEROMETER);
     } else if (request == EVIOCGBIT(EV_KEY, KEY_CNT/8)) {
-        if (device != MULTITOUCH)
+        if (device != MULTITOUCH) {
             set_bit(arg, BTN_LEFT);
+            set_bit(arg, BTN_TOUCH);
+        }
     } else if (request == EVIOCGBIT(EV_ABS, ABS_CNT/8)) {
         if (device == MULTITOUCH) {
             set_bit(arg, ABS_MT_SLOT);
@@ -93,6 +95,13 @@ int main(void)
     assert(!touch_next(&x, &y) && closed == 1);
     device = TABLET;
     assert(!touch_next(&x, &y));
+    emit(EV_KEY, BTN_TOUCH, 1);
+    frame(16384, 16384, 1);
+    frame(16384, 16384, 0);
+    assert(!touch_next(&x, &y)); /* other contact still held */
+    emit(EV_KEY, BTN_TOUCH, 0);
+    emit(EV_SYN, SYN_REPORT, 0);
+    assert(touch_next(&x, &y) == 'T');
     frame(32767, 16384, 1);
     assert(!touch_next(&x, &y));
     frame(0, 16384, -1);
