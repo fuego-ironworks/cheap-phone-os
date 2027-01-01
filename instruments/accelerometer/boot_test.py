@@ -4,7 +4,9 @@ Run in the output directory containing the initramfs and host oracle PPMs.
 Only the test kernel includes a replay device. The ramdisk has five native programs.
 """
 import csv
+from dataclasses import dataclass
 import hashlib
+import itertools
 import json
 from pathlib import Path
 import re
@@ -43,7 +45,32 @@ def make_volume():
         disk.replace("public.img")
 
 
+# Page, renderer marker prefix, first usable frame and corresponding Home card.
+PROGRAMS = {
+    "accelerometer": (0, "app", "a1", "home"),
+    "fastchat": (2, "chat", "chat", "home-chat"),
+    "material-files": (1, "files", "files", "home-files"),
+}
+
+
+@dataclass(frozen=True)
+class Matched:
+    position: int
+    program: str
+
+    def __str__(self):
+        return f"matched-{self.position:02}-{self.program}"
+
+
+def matched_boots():
+    # Each program occupies each position in a triplet equally often.
+    orders = list(itertools.permutations(PROGRAMS)) * 2
+    return [Matched(i, name) for i, name in enumerate(itertools.chain(*orders), 1)]
+
+
 def selected(trial):
+    if isinstance(trial, Matched):
+        return trial.program
     if trial in ("fastchat", "home"):
         return trial
     if trial in ("material-files", "no-storage", "files-no-display"):
@@ -51,14 +78,11 @@ def selected(trial):
     return "accelerometer"
 
 
-def has_volume(trial):
-    return trial not in ("no-storage", "fastchat", "home")
-
-
 def boot(kernel, trial):
-    first = selected(trial)
-    absent = trial == "no-sensor" or first != "accelerometer"
-    headless = trial in ("no-display", "files-no-display")
+    profile = scope(trial)
+    first = profile["first_program"]
+    absent = profile["sensor"] == "absent"
+    headless = profile["display"] == "absent"
     path = Path(f"replay-{trial}.log" if isinstance(trial, int) else f"{trial}.log")
     path.unlink(missing_ok=True)
     serial = "console=ttyAMA0 rdinit=/init panic=1"
@@ -73,7 +97,7 @@ def boot(kernel, trial):
             "-global", "virtio-mmio.force-legacy=false",
             *([] if headless else ["-device", "virtio-gpu-device,xres=720,yres=1280,edid=off"]),
             "-device", "virtio-tablet-device",
-            *([] if not has_volume(trial) else [
+            *([] if profile["storage"] == "absent" else [
                 "-drive", "if=none,id=public,file=public.img,format=raw,readonly=on",
                 "-device", "virtio-blk-device,drive=public"]),
             "-serial", "file:" + str(path), "-qmp", "stdio",
@@ -86,6 +110,8 @@ def boot(kernel, trial):
             if first == "home":
                 exercise_picker(vm, path)
                 result = None
+            elif isinstance(trial, Matched):
+                result = verify_matched(vm, path, trial, start)
             elif first != "accelerometer":
                 verify_selected(vm, path, trial)
                 result = None
@@ -120,7 +146,9 @@ def boot(kernel, trial):
     serial = log(path)
     if not headless and serial.count("accel display_open_ns ") != 1:
         raise RuntimeError("expected exactly one KMS acquisition")
-    if first == "home":
+    if isinstance(trial, Matched):
+        result.update(matched_times(serial, first, swiped=True))
+    elif first == "home":
         validate_picker(serial, opened=True)
     elif first != "accelerometer":
         validate_selected(serial, trial)
@@ -275,12 +303,92 @@ def verifier(vm, path, trial, contact="left"):
             log(path)
             command(vm, "screendump", filename=str(output.resolve()))
             if output.read_bytes() == expected:
+                observed = time.monotonic_ns()
                 print("Verified", trial, view)
-                return
+                return observed
             time.sleep(.02)
         raise RuntimeError(f"{trial}: missing {view}")
 
     return verify
+
+
+def matched_times(serial, program, *, swiped):
+    page, prefix, _, _ = PROGRAMS[program]
+    start, pid = prefix + "_ns", prefix + "_pid"
+    commit = "first_commit_ns" if prefix == "app" else prefix + "_commit_ns"
+    required = {"first_page", "pid1_ns", "input_ready_ns", "display_open_ns", start, pid, commit}
+    activity = {
+        "app": {"app_ns", "app_pid", "buffers_ns", "sample_ns", "first_commit_ns",
+                "unshown_sample_ns", "waiting_for_sample_ns", "missing_sensor"},
+        "chat": {"chat_ns", "chat_pid", "chat_commit_ns"},
+        "files": {"files_ns", "files_pid", "files_ready_ns", "files_commit_ns",
+                  "storage_wait_ns", "files_wait_commit_ns"},
+    }
+    forbidden = set().union(*(keys for name, keys in activity.items() if name != prefix))
+    if prefix == "app":
+        required.update(("buffers_ns", "sample_ns"))
+    elif prefix == "files":
+        required.add("files_ready_ns")
+    home = {"home_swipe_ns", "home_ns", "home_commit_ns"}
+    if swiped:
+        required.update(home)
+    else:
+        forbidden.update(home)
+    fields = events(serial)
+    times = {}
+    unique = required | {"storage_wait_ns", "files_wait_commit_ns"}
+    for key, value in fields:
+        if key in forbidden or (key in times and key in unique):
+            raise RuntimeError(f"{program}: unexpected or repeated {key}")
+        times[key] = value
+    if (not required.issubset(times) or times["first_page"] != page or times[pid] <= 1
+            or times["pid1_ns"] <= 0):
+        raise RuntimeError(f"{program}: bad launch {fields}")
+    origin = times["pid1_ns"]
+    frame = times[commit]
+    ready = max(frame, times["input_ready_ns"])
+    if (not origin <= times[start] <= frame or not origin <= times["display_open_ns"] <= frame
+            or times["input_ready_ns"] < origin
+            or (prefix == "files" and not times[start] <= times["files_ready_ns"] <= frame)
+            or (prefix == "app" and not max(times[start], times["display_open_ns"])
+                <= times["buffers_ns"] <= times["sample_ns"] <= frame)):
+        raise RuntimeError(f"{program}: out-of-order frame {fields}")
+    if "storage_wait_ns" in times and not times[start] <= times["storage_wait_ns"] <= times["files_ready_ns"]:
+        raise RuntimeError(f"{program}: invalid storage wait {fields}")
+    if "files_wait_commit_ns" in times and (
+            "storage_wait_ns" not in times or not max(times["storage_wait_ns"], times["display_open_ns"])
+            <= times["files_wait_commit_ns"] <= times["files_ready_ns"]):
+        raise RuntimeError(f"{program}: invalid waiting frame {fields}")
+    if not swiped:
+        return
+    if not ready <= times["home_swipe_ns"] <= times["home_ns"] <= times["home_commit_ns"]:
+        raise RuntimeError(f"{program}: out-of-order swipe {fields}")
+    return dict(guest_pid1_to_app_ns=times[start] - origin,
+                guest_pid1_to_display_open_ns=times["display_open_ns"] - origin,
+                guest_pid1_to_input_ns=times["input_ready_ns"] - origin,
+                guest_pid1_to_commit_ns=frame - origin,
+                guest_pid1_to_frame_and_input_ns=ready - origin,
+                guest_swipe_to_home_commit_ns=times["home_commit_ns"] - times["home_swipe_ns"])
+
+
+def verify_matched(vm, path, trial, launch):
+    def wait_for(*keys):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline and vm.poll() is None:
+            if set(keys).issubset(dict(events(log(path)))):
+                return
+            time.sleep(.005)
+        raise RuntimeError(f"{trial}: incomplete markers {keys}")
+
+    _, prefix, view, card = PROGRAMS[trial.program]
+    verify = verifier(vm, path, trial)
+    wait_for("input_ready_ns", "first_commit_ns" if prefix == "app" else prefix + "_commit_ns")
+    observed = verify(view)
+    matched_times(log(path), trial.program, swiped=False)
+    verify(card, 350, 950, (350, 400))
+    # Scanout may already have changed before the child logs its acknowledgment.
+    wait_for("home_commit_ns")
+    return dict(host_launch_to_verified_ready_pixels_ns=observed - launch)
 
 
 def validate_picker(serial, opened):
@@ -429,12 +537,15 @@ def capture(vm, start, path, check_motion):
 def scope(trial):
     # A recorded vector acquires a new guest timestamp at read time. Neither
     # clock observes either endpoint of the physical power-to-light interval.
+    sensor = {"no-sensor": "absent", "late-sensor": "a1-replay-after-1500ms",
+              1: "a1-replay+synthetic-motion"}.get(trial, "a1-replay")
+    if not isinstance(trial, Matched) and selected(trial) != "accelerometer":
+        sensor = "absent"
     return dict(execution="full-system", hardware="virtual", evidence="qemu-system",
                 boot="arm-virt-direct-linux",
                 first_program=selected(trial),
-                storage="virtio-ext2-ro-attached" if has_volume(trial) else "absent",
-                sensor="absent" if selected(trial) != "accelerometer" else {"no-sensor": "absent", "late-sensor": "a1-replay-after-1500ms",
-                        1: "a1-replay+synthetic-motion"}.get(trial, "a1-replay"),
+                storage="absent" if trial in ("no-storage", "fastchat", "home") else "virtio-ext2-ro-attached",
+                sensor=sensor,
                 display="absent" if trial in ("no-display", "files-no-display") else "virtio-gpu",
                 a1_unmeasured="power-edge,firmware,sensor-startup,panel-power,backlight,visible-reading",
                 a1_power_to_reading_ns="UNKNOWN", a1_timing_error_ns="UNKNOWN",
@@ -450,6 +561,12 @@ def save(path, rows):
     tmp.replace(path)
 
 
+MATCHED_COLUMNS = ("guest_pid1_to_app_ns", "guest_pid1_to_display_open_ns",
+                   "guest_pid1_to_input_ns", "guest_pid1_to_commit_ns",
+                   "guest_pid1_to_frame_and_input_ns", "guest_swipe_to_home_commit_ns",
+                   "host_launch_to_verified_ready_pixels_ns")
+
+
 def run(kernel):
     timings = Path("virtual-boot.tsv")
     attempts = Path("boot-attempts.tsv")
@@ -461,12 +578,16 @@ def run(kernel):
           " Physical time and timing error UNKNOWN.")
     rows, records = [], []
     for trial in (*range(1, 11), "no-sensor", "no-display", "late-sensor",
-                  "fastchat", "material-files", "files-no-display", "no-storage", "home"):
-        record = dict(trial=trial, qemu_result="INCOMPLETE", error="", **scope(trial))
+                  "fastchat", "material-files", "files-no-display", "no-storage", "home",
+                  *matched_boots()):
+        record = dict(trial=trial, qemu_result="INCOMPLETE", error="", **scope(trial),
+                      **dict.fromkeys(MATCHED_COLUMNS, ""))
         records.append(record)
         save(attempts, records)
         try:
             row = boot(kernel, trial)
+            if isinstance(trial, Matched):
+                record.update({name: row[name] for name in MATCHED_COLUMNS})
         except Exception as error:
             record.update(qemu_result="FAIL", error=" ".join(f"{type(error).__name__}: {error}".split()))
             save(attempts, records)
@@ -477,7 +598,7 @@ def run(kernel):
         if isinstance(trial, int):
             rows.append(row)
 
-    # Only the ten ordinary boots contribute to the timing distribution.
+    # Preserve the original instrument series separately from the matched boots.
     names = ["host_launch_to_verified_pixels_ns", "guest_boot_clock_at_commit_ns",
              "guest_pid1_to_commit_ns", "guest_pid1_to_app_ns",
              "guest_pid1_to_display_open_ns", "guest_pid1_to_input_ns", "guest_pid1_to_all_ns"]
@@ -486,6 +607,12 @@ def run(kernel):
     for name, series in zip(names, zip(*rows)):
         print("QEMU only", name, "n", len(series), "min", min(series),
               "median", statistics.median(series), "max", max(series))
+    matched = [row for row in records if isinstance(row["trial"], Matched)]
+    for program in PROGRAMS:
+        for name in MATCHED_COLUMNS:
+            series = [row[name] for row in matched if row["first_program"] == program]
+            print("QEMU matched", program, name, "n", len(series), "min", min(series),
+                  "median", statistics.median(series), "max", max(series))
 
 
 if __name__ == "__main__":

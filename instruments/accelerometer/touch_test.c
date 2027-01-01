@@ -7,8 +7,8 @@
 #include "sys.h"
 #include "touch.h"
 
-enum { DIR_FD = 3, WATCH, SENSOR, TABLET, MULTITOUCH, INVALID_AXES, COUNT };
-static int opened[COUNT], directory, watching, notification;
+enum { DIR_FD = 3, WATCH, SENSOR, TABLET, TABLET_PROBE, MULTITOUCH, INVALID_AXES, COUNT };
+static int opened[COUNT], directory, watching, notification, unplugged;
 static unsigned batches, scans;
 static const char *entries[32];
 static uint64_t clock_ns = 1;
@@ -51,7 +51,7 @@ long os_open(const char *path, int flags)
     if (!strcmp(path, "/dev/input/event19"))
         return acquire(INVALID_AXES);
     if (!strcmp(path, "/dev/input/event31"))
-        return acquire(TABLET);
+        return acquire(opened[TABLET] ? TABLET_PROBE : TABLET);
     assert(!strcmp(path, "/dev/input/event407"));
     return acquire(MULTITOUCH);
 }
@@ -133,6 +133,8 @@ long os_read(int fd, void *ptr, unsigned size)
         return size;
     }
     assert((fd == TABLET || fd == MULTITOUCH) && size == sizeof events[0]);
+    if (fd == unplugged)
+        return -ENODEV;
     if (head == tail)
         return -EAGAIN;
     *(struct input_event *)ptr = events[head++ % 64];
@@ -158,7 +160,7 @@ int main(void)
 {
     unsigned x, y;
     assert(!touch_next(&x, &y)); /* no /dev/input at startup */
-    assert(touch_descriptor() < 0 && touch_wait_descriptor() < 0);
+    assert(touch_descriptor() < 0 && touch_watch_descriptor() < 0);
     directory = 1;
     entries[0] = "event0";
     entries[1] = "event2";
@@ -169,12 +171,12 @@ int main(void)
     entries[6] = "event9/..";
     clock_ns += 10000000;
     assert(!touch_next(&x, &y) && scans == 1);
-    assert(touch_descriptor() < 0 && touch_wait_descriptor() < 0);
+    assert(touch_descriptor() < 0 && touch_watch_descriptor() < 0);
     /* No inotify: a single timeout, even if the tablet is event31. */
     entries[7] = "event31";
     clock_ns += 10000000;
     assert(!touch_next(&x, &y));
-    assert(scans == 2 && touch_descriptor() == TABLET && touch_wait_descriptor() == TABLET);
+    assert(scans == 2 && touch_descriptor() == TABLET && touch_watch_descriptor() < 0);
     assert(!opened[DIR_FD] && !opened[SENSOR] && !opened[INVALID_AXES]);
     emit(EV_KEY, BTN_TOUCH, 1);
     frame(16384, 16384, 1);
@@ -216,7 +218,7 @@ int main(void)
     entries[7] = 0;
     watching = 1;
     assert(!touch_next(&x, &y) && touch_descriptor() < 0);
-    assert(touch_wait_descriptor() == WATCH);
+    assert(touch_watch_descriptor() == WATCH);
     unsigned before = scans;
     clock_ns += 1000000;
     assert(!touch_next(&x, &y) && scans == before);
@@ -236,16 +238,52 @@ int main(void)
     emit(EV_SYN, SYN_REPORT, 0);
     assert(touch_next(&x, &y) == 'T' && x == 123 && y == 456);
     assert(scans == before + 1 && touch_descriptor() == MULTITOUCH);
-    assert(touch_wait_descriptor() == MULTITOUCH && !opened[WATCH] && !opened[TABLET]);
+    assert(touch_watch_descriptor() < 0 && !opened[WATCH] && !opened[TABLET]);
     assert(!touch_next(&x, &y));
     emit(EV_SYN, SYN_DROPPED, 0);
     assert(!touch_next(&x, &y));
     entries[7] = 0;
-    assert(!touch_next(&x, &y) && touch_wait_descriptor() == WATCH);
+    assert(!touch_next(&x, &y) && touch_watch_descriptor() == WATCH);
     entries[0] = "event31";
     entries[1] = 0;
     clock_ns += 10000000; /* no notification, timed recovery */
     assert(!touch_next(&x, &y) && touch_descriptor() == TABLET);
+    assert(touch_watch_descriptor() == WATCH);
+    /* An unrelated notification must preserve the tablet's open stream. */
+    frame(0, 0, 1);
+    assert(!touch_next(&x, &y));
+    before = scans;
+    clock_ns += 250000000;
+    assert(!touch_next(&x, &y) && scans == before);
+    notification = 1;
+    frame(0, 0, 0);
+    assert(touch_next(&x, &y) == 'T' && scans == before + 1);
+    assert(touch_descriptor() == TABLET && !opened[TABLET_PROBE]);
+    clock_ns += 1000000000;
+    assert(!touch_next(&x, &y) && scans == before + 2 && opened[WATCH]);
+    /* A late direct screen replaces the fallback even when the tablet is
+     * still held. Do not turn a release from the new device into a tap. */
+    frame(0, 0, 1);
+    assert(!touch_next(&x, &y));
+    entries[1] = "event407";
+    notification = 1;
+    emit(EV_ABS, ABS_MT_TRACKING_ID, -1);
+    emit(EV_SYN, SYN_REPORT, 0);
+    assert(!touch_next(&x, &y) && touch_descriptor() == MULTITOUCH);
+    assert(!opened[TABLET] && !opened[TABLET_PROBE] && !opened[WATCH]);
+    entries[1] = 0;
+    unplugged = MULTITOUCH;
+    assert(!touch_next(&x, &y) && touch_descriptor() < 0);
+    watching = 0;
+    assert(!touch_next(&x, &y) && touch_descriptor() == TABLET);
+    before = scans;
+    entries[1] = "event407";
+    unplugged = 0;
+    clock_ns += 10000000;
+    assert(!touch_next(&x, &y) && scans == before);
+    clock_ns += 240000000;
+    assert(!touch_next(&x, &y) && scans == before + 1);
+    assert(touch_descriptor() == MULTITOUCH && !opened[TABLET]);
     emit(EV_SYN, SYN_DROPPED, 0);
     assert(!touch_next(&x, &y));
     for (int i = DIR_FD; i < COUNT; ++i)

@@ -116,6 +116,8 @@ static void route(int gesture, unsigned x, unsigned y)
         else if (gesture == 'R' && page)
             focus(HOME, page-1);
     } else if (gesture == 'U') {
+        if (!children[HOME].pid)
+            mark("home_swipe_ns", now_ns());
         focus(HOME, foreground == NONE ? 0 : foreground);
     } else if (foreground != NONE) {
         send(foreground, gesture, x, y, generation);
@@ -228,11 +230,12 @@ __attribute__((noreturn)) void _start(void)
             }
         }
         clear_stalled_handoff();
-        struct poll_slot slots[COUNT+1];
+        struct poll_slot slots[COUNT+2];
         for (unsigned i = 0; i < COUNT; ++i)
             slots[i] = (struct poll_slot){children[i].pid ? children[i].requests : -1, 1, 0};
-        slots[COUNT] = (struct poll_slot){touch_wait_descriptor(), 1, 0};
-        os_poll(slots, COUNT+1, !listening || !display || clear_at ? 10 : 250);
+        slots[COUNT] = (struct poll_slot){device, 1, 0};
+        slots[COUNT+1] = (struct poll_slot){touch_watch_descriptor(), 1, 0};
+        os_poll(slots, COUNT+2, !listening || !display || clear_at ? 10 : 250);
         for (unsigned i = 0; i < COUNT; ++i) {
             if (!(slots[i].revents & 1))
                 continue;
