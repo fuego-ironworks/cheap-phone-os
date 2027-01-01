@@ -3,18 +3,29 @@
 A native Linux boot experiment for inexpensive phones, with separate AOSP
 mirrors for source and hardware research.
 
-## First reference application
+## Choose the first program
 
-A small native init starts [Accelerometer](instruments/accelerometer/README.md)
-first, then a read-only Files browser. Swipe up to start Home. These programs
-use C, Linux system calls and direct display buffers. They need no Java,
-Android services or shared libraries.
+One Linux ramdisk boots directly to any of three [native programs](instruments/accelerometer/README.md).
+Add one option to the kernel command line. No rebuild or launcher scan is needed.
 
-The MIRO A1 target is a fresh, correct measurement on a lit screen within
-one second of pressing power from off. The virtual ARM test checks the
-display, tilt, missing sensor and touch navigation. [Firmware and physical
-display startup](hardware/miro-a1/display-startup.md) remain unmeasured
-on the A1.
+| Option | What runs |
+| --- | --- |
+| `cheap.first=accelerometer` | Live instrument. The virtual test supplies a replay sensor. |
+| `cheap.first=fastchat` | Touch keyboard and editable in-memory draft. |
+| `cheap.first=material-files` | Read-only folder navigation and text preview. Use `cheap.files=vda` with a designated public ext2 test volume. |
+
+Use `cheap.first=home` to choose by touch at startup.
+Swipe up for Home, swipe horizontally between cards and tap to open.
+An omitted choice keeps the previous Accelerometer default. An unrecognized
+or duplicate choice opens Home. Only the selected renderer starts.
+
+PID 1 keeps the display open and handles touch. The three native front ends
+run without Android, network access or a shared C runtime. The FastChat and
+Material Files programs cover early interaction only. They do not execute
+Android APKs or access private storage.
+
+The ARM tests boot virtual hardware. [Firmware and physical display startup](hardware/miro-a1/display-startup.md)
+remain unmeasured on the MIRO A1.
 
 ## Upstream
 

@@ -44,8 +44,8 @@ def make_volume():
 
 
 def selected(trial):
-    if trial == "fastchat":
-        return "fastchat"
+    if trial in ("fastchat", "home"):
+        return trial
     if trial in ("material-files", "no-storage", "files-no-display"):
         return "material-files"
     return "accelerometer"
@@ -69,7 +69,7 @@ def boot(kernel, trial):
             "-global", "virtio-mmio.force-legacy=false",
             *([] if headless else ["-device", "virtio-gpu-device,xres=720,yres=1280,edid=off"]),
             "-device", "virtio-tablet-device",
-            *([] if trial in ("no-storage", "fastchat") else [
+            *([] if trial in ("no-storage", "fastchat", "home") else [
                 "-drive", "if=none,id=public,file=public.img,format=raw,readonly=on",
                 "-device", "virtio-blk-device,drive=public"]),
             "-serial", "file:" + str(path), "-qmp", "stdio",
@@ -79,7 +79,10 @@ def boot(kernel, trial):
         try:
             command(vm, "qmp_capabilities")
             print("input devices", command(vm, "query-mice"))
-            if first != "accelerometer":
+            if first == "home":
+                exercise_picker(vm, path)
+                result = None
+            elif first != "accelerometer":
                 verify_selected(vm, path, trial)
                 result = None
             elif headless or absent:
@@ -113,7 +116,9 @@ def boot(kernel, trial):
     serial = log(path)
     if not headless and serial.count("accel display_open_ns ") != 1:
         raise RuntimeError("expected exactly one KMS acquisition")
-    if first != "accelerometer":
+    if first == "home":
+        validate_picker(serial, opened=True)
+    elif first != "accelerometer":
         validate_selected(serial, trial)
     elif headless or absent:
         if not control_ready(serial, trial):
@@ -134,20 +139,31 @@ def log(path):
     return text
 
 
+def events(serial):
+    # The host can see only a prefix of the last serial write. Do not use
+    # an unfinished timestamp (or pid) as evidence of device readiness.
+    return [(key, int(value)) for key, value in
+            re.findall(r"\baccel (\w+) ([0-9]+)\r?\n", serial)]
+
+
 def control_ready(serial, trial):
     # The guest emits all three first-frame markers only after a successful
     # presentation. Neither missing-device case can have even one of them.
     forbidden = {"buffers_ns", "sample_ns", "first_commit_ns", "expired_ns", "recovered_ns"}
     if trial == "no-display":
         required = ("missing_screen", "unshown_sample_ns")
-        forbidden.update(("missing_sensor", "waiting_for_sample_ns", "home_commit_ns", "files_commit_ns"))
+        forbidden.update(("missing_sensor", "waiting_for_sample_ns", "display_open_ns",
+                          "home_commit_ns", "files_commit_ns", "files_wait_commit_ns",
+                          "chat_commit_ns", "pending_clear_ns"))
     else:
         required = ("missing_sensor", "waiting_for_sample_ns", "input_ready_ns")
         forbidden.add("unshown_sample_ns")
-    for event in re.findall(r"accel (\w+)", serial):
+    fields = events(serial)
+    for event, _ in fields:
         if event in forbidden:
             raise RuntimeError(f"{trial}: unexpected {event}")
-    return all(re.search(rf"accel {event} [1-9]\d*\s", serial) for event in required)
+    times = dict(fields)
+    return all(times.get(event, 0) > 0 for event in required)
 
 
 def wait_for_control(vm, path, trial):
@@ -189,50 +205,65 @@ def gesture(vm, x, y, end=None, *, contact):
     command(vm, "input-send-event", events=[button(False)])
 
 
-def validate_selected(serial, trial):
+def validate_selected(serial, trial, *, polling=False):
     chat = trial == "fastchat"
-    fields = re.findall(r"accel (\w+) (\d+)", serial)
-    times = {event: int(ns) for event, ns in fields}
-    required = {"input_ready_ns", "chat_pid" if chat else "files_pid"}
+    fields = events(serial)
+    times = {}
+    # Launch and storage readiness happen once. Subsequent gestures may
+    # legitimately produce more frames. Check ordering on the first one.
+    for key, value in fields:
+        if key in times and key in {"first_page", "pid1_ns", "chat_ns", "files_ns",
+                                   "files_ready_ns", "display_open_ns"}:
+            raise RuntimeError(f"{trial}: duplicate {key}")
+        times.setdefault(key, value)
+    pid = "chat_pid" if chat else "files_pid"
+    started = "chat_ns" if chat else "files_ns"
+    required = {"pid1_ns", "first_page", "input_ready_ns", pid, started}
     forbidden = {"app_ns", "app_pid", "sample_ns", "first_commit_ns", "missing_sensor",
-                 "files_ns" if chat else "chat_ns"}
+                 "waiting_for_sample_ns", "unshown_sample_ns", "buffers_ns"}
+    if chat:
+        forbidden.update(("files_ns", "files_ready_ns", "storage_wait_ns",
+                          "files_commit_ns", "files_wait_commit_ns"))
+    else:
+        forbidden.update(("chat_ns", "chat_commit_ns"))
+    if polling or trial not in ("fastchat", "no-storage"):
+        forbidden.update(("home_ns", "home_commit_ns"))
     if trial == "files-no-display":
         required.update(("files_ready_ns", "missing_screen"))
-        forbidden.update(("files_commit_ns", "files_wait_commit_ns", "display_open_ns"))
+        forbidden.update(("files_commit_ns", "files_wait_commit_ns", "display_open_ns",
+                          "pending_clear_ns"))
     elif trial == "no-storage":
-        required.update(("storage_wait_ns", "files_wait_commit_ns"))
+        required.update(("display_open_ns", "storage_wait_ns", "files_wait_commit_ns"))
         forbidden.update(("files_ready_ns", "files_commit_ns"))
     elif chat:
-        required.add("chat_commit_ns")
+        required.update(("display_open_ns", "chat_commit_ns"))
     else:
-        required.update(("files_ready_ns", "files_commit_ns"))
+        required.update(("display_open_ns", "files_ready_ns", "files_commit_ns"))
+    if forbidden.intersection(times):
+        raise RuntimeError(f"{trial}: unexpected {sorted(forbidden.intersection(times))}")
+    if polling and not required.issubset(times):
+        return False
     if (times.get("first_page") != (2 if chat else 1)
             or any(times.get(key, 0) <= 0 for key in required)
-            or forbidden.intersection(times)
-            or sum(k.endswith("_pid") for k, _ in fields) != 1):
+            or times[pid] <= 1 or sum(k.endswith("_pid") for k, _ in fields) != 1
+            or min(times[started], times["input_ready_ns"]) < times["pid1_ns"]):
         raise RuntimeError(f"{trial}: bad launch trace {fields}")
+    for event in ("storage_wait_ns", "files_ready_ns"):
+        if event in times and times[event] < times[started]:
+            raise RuntimeError(f"{trial}: {event} before launch")
+    for commit, ready in (("files_commit_ns", "files_ready_ns"),
+                          ("files_wait_commit_ns", "storage_wait_ns"),
+                          ("chat_commit_ns", "chat_ns")):
+        if commit in times and (ready not in times or times[commit] < times[ready]
+                                or times[commit] < times["display_open_ns"]):
+            raise RuntimeError(f"{trial}: premature {commit}")
+    return True
 
 
-def verify_selected(vm, path, trial):
-    event = {"fastchat": "chat_commit_ns", "material-files": "files_commit_ns",
-             "no-storage": "files_wait_commit_ns", "files-no-display": "files_ready_ns"}[trial]
-    deadline = time.monotonic() + 8
-    while time.monotonic() < deadline:
-        trace = log(path)
-        if "accel " + event + " " in trace and "accel input_ready_ns" in trace:
-            break
-        time.sleep(.01)
-    else:
-        raise RuntimeError("no first program: " + trial)
-    if "accel home_ns" in trace:
-        raise RuntimeError("unexpected startup in Home")
-    validate_selected(trace, trial)
-    if trial == "files-no-display":
-        return
-
+def verifier(vm, path, trial, contact="left"):
     def verify(view, *touch):
         if touch:
-            gesture(vm, *touch, contact="left")
+            gesture(vm, *touch, contact=contact)
         expected = Path(view + ".ppm").read_bytes()
         output = Path("guest-" + view + ".ppm")
         deadline = time.monotonic() + 3
@@ -245,37 +276,47 @@ def verify_selected(vm, path, trial):
             time.sleep(.02)
         raise RuntimeError(f"{trial}: missing {view}")
 
-    if trial == "fastchat":
-        verify("chat")
-        verify("chat-h", 432, 1000)
-        verify("chat-hi", 540, 900)
-        verify("home-chat", 350, 950, (350, 400))
-        verify("chat-hi", 360, 540)
-        verify("chat-h", 666, 1100)
-    elif trial == "no-storage":
-        verify("files-wait")
-        verify("home-files", 350, 950, (350, 400))
+    return verify
+
+
+def validate_picker(serial, opened):
+    fields = events(serial)
+    keys = [k for k, _ in fields]
+    times = dict(fields)
+    if (times.get("first_page") != 3 or keys.count("first_page") != 1 or
+            keys.count("home_ns") != 1 or "app_ns" in times or "files_ns" in times or
+            keys.count("chat_ns") != int(opened) or
+            (opened and not 0 < times["home_commit_ns"] <= times["chat_ns"]
+             <= times["chat_commit_ns"])):
+        raise RuntimeError(f"picker: incorrect program launch {fields}")
+
+
+def exercise_picker(vm, path):
+    verify = verifier(vm, path, "home")
+    verify("home")
+    validate_picker(log(path), opened=False)
+    verify("home-files", 600, 500, (100, 500))
+    verify("home-chat", 600, 500, (100, 500))
+    validate_picker(log(path), opened=False)
+    verify("chat", 360, 540)
+    verify("chat-h", 432, 1000)
+
+
+def verify_selected(vm, path, trial):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if vm.poll() is not None:
+            raise RuntimeError(f"{trial}: guest exited")
+        trace = log(path)
+        if validate_selected(trace, trial, polling=True):
+            break
+        time.sleep(.01)
     else:
-        verify("files")
-        verify("notes", 360, 266)
-        verify("level", 360, 266)
+        raise RuntimeError(f"{trial}: incomplete first-program trace {events(trace)}")
+    if trial == "files-no-display":
+        return
 
-
-def exercise(vm, path, absent=False):
-    def verify(view, *touch):
-        expected = Path(view + ".ppm").read_bytes()
-        output = Path("guest-" + view + ".ppm")
-        gesture(vm, *touch, contact="touch" if absent else "left")
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
-            log(path)
-            command(vm, "screendump", filename=str(output.resolve()))
-            if output.read_bytes() == expected:
-                print("QEMU gesture verified", view)
-                return
-            time.sleep(.02)
-        raise RuntimeError("gesture failed to display " + view)
-
+    verify = verifier(vm, path, "navigation", "touch" if absent else "left")
     if "accel input_ready_ns" not in log(path) or "accel home_ns" in log(path):
         raise RuntimeError("touch missing or Home launched prematurely")
     verify("home", 350, 950, (350, 400))
@@ -293,9 +334,18 @@ def exercise(vm, path, absent=False):
     verify("welcome", 360, 367)
     verify("home-files", 350, 950, (350, 400))
     verify("home", 100, 500, (600, 500))
-    if not absent:
+    if absent:
+        previous = log(path).count("accel pending_clear_ns ")
+        verify("expired", 360, 540)
+        deadline = time.monotonic() + 1
+        while sum(k == "pending_clear_ns" for k, _ in events(log(path))) <= previous:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("missing sensor did not clear Home after switching back")
+            time.sleep(.01)
+    else:
         verify("tilted", 360, 540)
-    if log(path).count("accel files_pid ") != 1 or log(path).count("accel app_pid ") != 1:
+    serial = log(path)
+    if any(serial.count(f"accel {key} ") != 1 for key in ("files_pid", "chat_pid", "app_pid")):
         raise RuntimeError("expected one process per app")
 
 
@@ -352,7 +402,7 @@ def scope(trial):
     return dict(execution="full-system", hardware="virtual", evidence="qemu-system",
                 boot="arm-virt-direct-linux",
                 first_program=selected(trial),
-                storage="absent" if trial in ("fastchat", "no-storage") else "virtio-ext2-ro",
+                storage="absent" if trial in ("fastchat", "no-storage") else "virtio-ext2-ro-attached",
                 sensor="absent" if selected(trial) != "accelerometer" else {"no-sensor": "absent", "late-sensor": "a1-replay-after-1500ms",
                         1: "a1-replay+synthetic-motion"}.get(trial, "a1-replay"),
                 display="absent" if trial in ("no-display", "files-no-display") else "virtio-gpu",
@@ -375,12 +425,13 @@ def run(kernel):
     attempts = Path("boot-attempts.tsv")
     timings.unlink(missing_ok=True)
     attempts.unlink(missing_ok=True)
+    make_volume()
     print("QEMU direct Linux boot with replay and virtual display controls.")
     print("A1 power edge, firmware, sensor startup, panel and backlight unmeasured."
           " Physical time and timing error UNKNOWN.")
     rows, records = [], []
     for trial in (*range(1, 11), "no-sensor", "no-display", "late-sensor",
-                  "fastchat", "material-files", "files-no-display", "no-storage"):
+                  "fastchat", "material-files", "files-no-display", "no-storage", "home"):
         record = dict(trial=trial, qemu_result="INCOMPLETE", error="", **scope(trial))
         records.append(record)
         save(attempts, records)
@@ -408,5 +459,4 @@ def run(kernel):
 
 
 if __name__ == "__main__":
-    make_volume()
     run(sys.argv[1])

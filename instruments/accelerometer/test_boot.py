@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import boot_test as boot
 
@@ -28,21 +28,63 @@ class Controls(unittest.TestCase):
             for event in ("sample_ns", "buffers_ns", "first_commit_ns", "expired_ns", "recovered_ns"):
                 with self.subTest(trial=trial, event=event), self.assertRaisesRegex(RuntimeError, event):
                     boot.control_ready(serial + trace(event + " 7"), trial)
-        for event in ("home_commit_ns", "files_commit_ns"):
+        for event in ("home_commit_ns", "files_commit_ns", "chat_commit_ns",
+                      "files_wait_commit_ns", "pending_clear_ns", "display_open_ns"):
             with self.assertRaisesRegex(RuntimeError, event):
                 boot.control_ready(cases["no-display"] + trace(event + " 7"), "no-display")
 
+    def test_picker_delays_app_launch(self):
+        menu = trace("first_page 3", "home_ns 3", "home_commit_ns 4")
+        boot.validate_picker(menu, opened=False)
+        opened = menu + trace("chat_ns 5", "chat_commit_ns 6")
+        boot.validate_picker(opened, opened=True)
+        with self.assertRaises(RuntimeError):
+            boot.validate_picker(opened, opened=False)
+        with self.assertRaises(RuntimeError):
+            boot.validate_picker(menu + trace("files_ns 4"), opened=False)
+
     def test_selected_isolation(self):
-        chat = trace("first_page 2", "chat_pid 2", "chat_commit_ns 4", "input_ready_ns 2")
+        chat = trace("pid1_ns 1", "first_page 2", "chat_ns 3", "chat_pid 2",
+                     "display_open_ns 3", "chat_commit_ns 4", "input_ready_ns 2")
         boot.validate_selected(chat, "fastchat")
-        for extra in ("app_ns", "chat_pid", "files_ns", "missing_sensor"):
+        boot.validate_selected(chat + trace("home_ns 5", "chat_commit_ns 6"), "fastchat")
+        for extra in ("app_ns", "chat_pid", "files_ns", "files_commit_ns", "missing_sensor"):
             with self.assertRaises(RuntimeError):
                 boot.validate_selected(chat + trace(extra + " 8"), "fastchat")
-        waiting = trace("first_page 1", "files_pid 2", "input_ready_ns 3",
+        with self.assertRaises(RuntimeError):
+            boot.validate_selected(trace("first_page 1") + chat, "fastchat")
+        with self.assertRaises(RuntimeError):
+            boot.validate_selected(chat + trace("home_ns 5"), "fastchat", polling=True)
+        waiting = trace("pid1_ns 1", "first_page 1", "files_ns 2", "files_pid 2",
+                        "input_ready_ns 3", "display_open_ns 4",
                         "storage_wait_ns 5", "files_wait_commit_ns 6")
         boot.validate_selected(waiting, "no-storage")
         with self.assertRaises(RuntimeError):
             boot.validate_selected(waiting + trace("files_ready_ns 10"), "no-storage")
+
+    def test_selected_files_must_be_open_before_the_first_successful_frame(self):
+        opened = trace("pid1_ns 1", "first_page 1", "files_ns 2", "files_pid 2",
+                       "input_ready_ns 3", "display_open_ns 4", "files_ready_ns 5")
+        valid = opened + trace("files_commit_ns 6", "files_commit_ns 7")
+        self.assertTrue(boot.validate_selected(valid, "material-files"))
+        for bad in (valid.replace("files_commit_ns 6", "files_commit_ns 4"),
+                    valid.replace("display_open_ns 4", "display_open_ns 8"),
+                    valid + trace("chat_commit_ns 8"), valid + trace("files_ready_ns 9")):
+            with self.assertRaises(RuntimeError):
+                boot.validate_selected(bad, "material-files")
+
+    def test_files_without_display_waits_for_complete_independent_markers(self):
+        opened = trace("pid1_ns 1", "first_page 1", "files_ns 2", "files_pid 2",
+                       "input_ready_ns 3", "files_ready_ns 5")
+        complete = opened + trace("missing_screen 60")
+        vm = Mock()
+        vm.poll.return_value = None
+        with patch.object(boot, "log", side_effect=[opened, complete[:-2], complete]) as log:
+            boot.verify_selected(vm, Path("guest.log"), "files-no-display")
+            self.assertEqual(log.call_count, 3)
+        for event in ("files_commit_ns", "display_open_ns", "pending_clear_ns"):
+            with self.assertRaises(RuntimeError):
+                boot.validate_selected(complete + trace(event + " 9"), "files-no-display")
 
     def test_delayed_read_requires_wait_and_new_sample(self):
         serial = trace("app_ns 1", "first_read_ns 21", "waiting_for_sample_ns 1000000020",
@@ -69,6 +111,16 @@ class Reports(unittest.TestCase):
         self.addCleanup(os.chdir, Path.cwd())
         os.chdir(work.name)
         self.enterContext(redirect_stdout(io.StringIO()))
+        self.volume = self.enterContext(patch.object(boot, "make_volume"))
+
+    def test_volume_failure_cannot_leave_a_stale_pass(self):
+        reports = [Path("virtual-boot.tsv"), Path("boot-attempts.tsv")]
+        for report in reports:
+            report.write_text("old success\n")
+        self.volume.side_effect = OSError("no disk")
+        with self.assertRaisesRegex(OSError, "no disk"):
+            boot.run("kernel")
+        self.assertFalse(any(report.exists() for report in reports))
 
     def test_even_fast_replays_leave_physical_error_unknown(self):
         with patch.object(boot, "boot", return_value=(30, 20, 10, 1, 2, 3, 10)):
@@ -76,14 +128,17 @@ class Reports(unittest.TestCase):
         timings = table("virtual-boot.tsv")
         attempts = table("boot-attempts.tsv")
         self.assertEqual([row["trial"] for row in timings], [str(i) for i in range(1, 11)])
-        self.assertEqual(len(attempts), 17)
-        self.assertEqual([row["first_program"] for row in attempts[-4:]],
+        self.assertEqual(len(attempts), 18)
+        self.assertEqual(attempts[17]["first_program"], "home")
+        self.assertEqual([row["first_program"] for row in attempts[13:17]],
                          ["fastchat", "material-files", "material-files", "material-files"])
         self.assertEqual([row["trial"] for row in attempts[10:13]],
                          ["no-sensor", "no-display", "late-sensor"])
         self.assertEqual(attempts[10]["sensor"], "absent")
         self.assertEqual(attempts[11]["display"], "absent")
         self.assertEqual(attempts[12]["sensor"], "a1-replay-after-1500ms")
+        self.assertEqual(attempts[13]["storage"], "absent")
+        self.assertEqual(attempts[14]["storage"], "virtio-ext2-ro-attached")
         self.assertTrue(all(row["qemu_result"] == "PASS" for row in attempts))
         for row in timings + attempts:
             self.assertEqual(row["evidence"], "qemu-system")

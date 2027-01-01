@@ -10,7 +10,8 @@ enum { HOME = APP_COUNT, COUNT, NONE = COUNT };
 static struct child children[COUNT];
 static unsigned foreground = NONE, page;
 static uint32_t generation;
-static int display, public_disk;
+static int display, public_disk, visible;
+static uint64_t clear_at;
 
 static int prefix(const char *s, const char *key)
 {
@@ -40,7 +41,7 @@ static unsigned first_program(const char *line)
         int n = prefix(line, "cheap.first=");
         if (n) {
             result = HOME;
-            if (++seen == 1) {
+            if (++seen == 1 && !(end-line == n+4 && prefix(line+n, "home"))) {
                 for (unsigned i = 0; i < APP_COUNT; ++i) {
                     const char *name = app_paths[i] + 1;
                     int len = prefix(line + n, name);
@@ -84,10 +85,19 @@ static int focus(unsigned target, unsigned selection)
         }
         publish_status();
     }
-    if (!send(target, '+', selection, target == FILES_PAGE && public_disk, generation+1))
+    int switching = foreground != NONE && foreground != target && children[foreground].pid;
+    if (switching && !send(foreground, '-', 0, 0, generation))
         return 0;
-    if (foreground != NONE && foreground != target && children[foreground].pid)
-        send(foreground, '-', 0, 0, generation);
+    if (!send(target, '+', selection, target == FILES_PAGE && public_disk, generation+1)) {
+        if (switching)
+            send(foreground, '+', page, foreground == FILES_PAGE && public_disk, generation);
+        return 0;
+    }
+    /* Keep the old frame only for a fast handoff. If a source stalls (for
+     * example a missing sensor), it must not leave a false Home screen. */
+    if (visible)
+        clear_at = now_ns() + MAX_AGE_NS;
+    visible = 0;
     foreground = target;
     page = selection;
     ++generation;
@@ -96,6 +106,8 @@ static int focus(unsigned target, unsigned selection)
 
 static void route(int gesture, unsigned x, unsigned y)
 {
+    if (!visible && gesture != 'U')
+        return;
     if (foreground == HOME) {
         if (gesture == 'T')
             focus(page, page);
@@ -126,12 +138,33 @@ static int present(unsigned target, struct request request)
         if (request.sample_ns > now || now - request.sample_ns >= MAX_AGE_NS)
             return SUPERSEDED;
     }
-    if (screen_present())
+    if (screen_present()) {
+        visible = 1;
+        clear_at = 0;
         return COMMITTED;
-    display = 0;
+    }
+    visible = display = 0;
     publish_status();
     mark("commit_failed", now_ns());
     return FAILED;
+}
+
+static void clear_stalled_handoff(void)
+{
+    if (!display || !clear_at || now_ns() < clear_at)
+        return;
+    struct surface dst = screen_back();
+    for (unsigned y = 0; y < 1280; ++y)
+        for (unsigned x = 0; x < 720; ++x)
+            dst.pixels[y*dst.stride+x] = 0xff181818;
+    if (!screen_present()) {
+        display = 0;
+        publish_status();
+        mark("commit_failed", now_ns());
+        return;
+    }
+    clear_at = 0;
+    mark("pending_clear_ns", now_ns());
 }
 
 static void reap(void)
@@ -145,6 +178,9 @@ static void reap(void)
             os_release(&children[i]);
             if (i == foreground) {
                 foreground = NONE;
+                if (visible)
+                    clear_at = now_ns() + MAX_AGE_NS;
+                visible = 0;
                 if (i != HOME)
                     focus(HOME, page);
                 else if (children[page].pid)
@@ -191,11 +227,12 @@ __attribute__((noreturn)) void _start(void)
                 warned = 1;
             }
         }
+        clear_stalled_handoff();
         struct poll_slot slots[COUNT+1];
         for (unsigned i = 0; i < COUNT; ++i)
             slots[i] = (struct poll_slot){children[i].pid ? children[i].requests : -1, 1, 0};
         slots[COUNT] = (struct poll_slot){touch_wait_descriptor(), 1, 0};
-        os_poll(slots, COUNT+1, !listening || !display ? 10 : 250);
+        os_poll(slots, COUNT+1, !listening || !display || clear_at ? 10 : 250);
         for (unsigned i = 0; i < COUNT; ++i) {
             if (!(slots[i].revents & 1))
                 continue;

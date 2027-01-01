@@ -1,67 +1,80 @@
-# Accelerometer, first reference application
+# Native first programs
 
-**MIRO A1 acceptance** — Start with power off. From the physical power
-button edge, the lit panel must show a fresh, correctly scaled acceleration
-vector in under 1,000 ms. Tilt the phone and check the change. Test rotation
-on all axes. Record failures as well as successful runs. Suspend, restarting
-an application and rebooting from Android are separate experiments.
+Use the same non-flashable ARM Linux experiment for three boot paths.
+Select at boot with a kernel argument before `--`. The parser accepts only
+the executable names compiled from [the catalog](catalog.py). It never runs
+an arbitrary path. With no selector the existing Accelerometer boot is
+preserved. Invalid or repeated selectors open Home.
 
-## What actually runs
+| Argument | First interaction |
+| --- | --- |
+| `cheap.first=accelerometer` | Tilt and observe a new calibrated reading. Touch and storage need not be ready. |
+| `cheap.first=fastchat` | Type on the on-screen keyboard. The sensor and disk can both be absent. |
+| `cheap.first=material-files cheap.files=vda` | Open a directory on the attached public volume, then read a text file. |
 
-1. [init.c](init.c) records entry on the kernel boot clock, mounts devtmpfs
-   and starts two independent programs with fork and exec. Accelerometer is
-   the first child and the second userspace program. Linux has already
-   allocated [PID 2 to a kernel thread](https://github.com/gregkh/linux/blob/458ce51d0356ee60c93f9f807d9827cf2a41643d/init/main.c#L699-L718).
-   Files starts without waiting for a sample or a display. Its first directory
-   read happens independently. The scheduler decides which child runs first.
-2. [Accelerometer](accelerometer.c) opens the sensor stream before preparing
-   the display, allowing a real asynchronous sensor to settle during setup.
-   [screen.c](screen.c) uses Linux DRM/KMS directly. It selects a connected
-   720 × 1280 output, a compatible controller and two mapped XRGB8888 buffers.
-   It checks the actual pitch and size. Two tightly packed buffers cost
-   7,372,800 bytes. A mode mismatch keeps the instrument waiting.
-3. [live.c](live.c) accepts a new timestamped sample, checks it again after
-   rendering and submits the first valid frame with a blocking modeset.
-   No zero placeholder is submitted. Zero acceleration *with* a valid event
-   remains a valid reading. Duplicate timestamps cannot keep old data alive.
-   A 100 ms freshness limit is a design choice for the experiment. At expiry
-   it submits a blank field, then resumes when input recovers.
-4. [instrument.c](instrument.c) uses the original four-byte compact model,
-   reconstructed sevenths, bars and glyphs. The retained code advances
-   after a successful display submission. Fresh events with the same code
-   avoid repainting. After both buffers have been painted once, only the
-   three changing bands are cleared and redrawn.
+Use `cheap.first=home` to choose the first program by touch.
+Swipe up for Home, swipe left or right through the three cards, and tap
+to open. Home and other programs start only on selection. Their state
+survives switching while their processes live.
 
-## Switching programs
+## Program boundaries
 
-Swipe up in either application for [Home](home.c). Swipe left to Files,
-right to Accelerometer, and tap to switch. The first swipe up starts a
-third child on demand. Each [app](accelerometer.yaml) has a [manifest](files.yaml)
-naming the executable, label, icon and color. [catalog.py](catalog.py)
-accepts a strict four-line YAML subset for these two programs. It prepares
-the labels and icons at build time. Changing this catalog requires a rebuild.
-There is no scan, image decoder or YAML reader in the boot path.
+[FastChat](chat.c) is a native boot-time draft editor. It has a touch
+keyboard, punctuation, Shift, line breaks, cursor positioning and backspace.
+Up to 2,048 ASCII characters stay in RAM. A process exit or reboot discards
+the draft. There is no history, account, network, send operation or automatic
+transfer to the [Android application](https://github.com/isomorphisms/fastchat).
 
-[Files](browser.c) browses a sample tree in the ramdisk. Tap Notes, then
-level.txt. Tap Back or swipe down to return. The footer also scrolls text
-and moves the selection. The browser expects a trusted immutable tree, up
-to 32 entries per listing, eight levels, printable ASCII names up to 63
-bytes and a 2 KiB text preview. It does not mount phone storage, write
-files or run the Android Material Files package.
+[Material Files](browser.c) implements a native read-only subset of the file
+browser. The [Android app](https://github.com/zhanghai/MaterialFiles) needs a
+framework. This version uses a real, separate Linux filesystem. Only
+`cheap.files=vda` enables the test volume. Attach a trusted, dedicated ext2
+image as the first virtio disk. Never attach private data. The guest mounts
+it at `/Files` read-only with nodev, nosuid and noexec. No system partitions
+or encrypted user storage are searched. Without a disk the view remains
+unavailable and Home still works. A configured missing volume is retried
+while visible. Folder browsing uses a sorted window of 32 entries, nine
+visible rows, 12 levels and printable ASCII names up to 255 bytes. Tap a
+row to open, use Prev and Next to change pages, and tap Back or swipe down
+to return. Text preview is limited to 2 KiB. Hidden files, links and special
+entries are omitted.
 
-PID 1 reads [evdev](touch.c), sends fixed-size commands over a pipe per
-child and reaps exited processes. It accepts one absolute pointer or
-multitouch slot zero, assuming portrait orientation. A swipe completes
-on release at 72 pixels or more along its dominant axis. Hidden programs
-block on their pipes. Switching closes the old display and reacquires it
-in the new process. This can cause a visible gap on real hardware. A
-future handoff should measure that gap and any panel reset. The programs
-are trusted peers with the same privileges and no sandbox.
+[Accelerometer](accelerometer.c) opens the sensor only when active.
+[live.c](live.c) checks timestamp, units and format, rejects duplicates and
+checks sample age again after drawing. The owner repeats the 100 ms freshness
+check after the copy and before KMS submission. A stalled visible reading
+expires to a blank field. The [original four-byte model](instrument.c),
+reconstructed sevenths, bars and type layout are retained. A repeated
+visible value renews freshness without another display update.
 
-All four ARMv7 EABI programs link statically, use VFPv3-D16 as the build
-target and invoke Linux directly through [sys.c](sys.c). No shared libc,
-Java runtime, package manager, window system or network service starts.
-The original diagnostic stage 0 stays separate.
+## One display owner
+
+[PID 1](init.c) opens devtmpfs, reads the selector from procfs and starts
+one independent renderer with fork and exec. It alone links [the DRM/KMS
+backend](screen.c). It keeps two 720 × 1280 XRGB8888 buffers open across
+switches. Together these take 7,372,800 bytes at tight pitch. Each launched
+renderer has its own shared memory file with one 3,686,400-byte pixel area
+and a readiness word. Rendering now costs one extra copy per submitted
+frame. Measure this tradeoff on the actual device.
+
+A renderer gets commands on standard input, the shared file on descriptor
+3, a request pipe on 4 and a reply pipe on 5. It cannot modify its frame
+again until the owner replies. The owner checks the sender and the focus
+generation, copies complete rows respecting the KMS pitch and acknowledges
+only after submission. A stale request is discarded, even after switching
+away and back to the same renderer. A stalled handoff clears the previous
+image after a 100 ms grace period. Ordinary taps wait for the new view to
+be visible. Swipe up remains available. These programs are trusted peers
+with equal privileges. The descriptors are a cooperation protocol, not a
+sandbox. No Android takeover is implemented.
+
+[Touch discovery](touch.c) subscribes to changes in `/dev/input` before
+scanning the actual event names. A direct screen is preferred over a
+compatible absolute tablet during the scan. An absent directory or missing
+inotify support uses a 10 ms retry between scans. A disconnect or lost
+event stream discards partial gestures and reopens input. The supported
+pointer is an absolute device or slot zero on a type B screen in portrait
+orientation. Only complete gestures are delivered.
 
 ## Renderer provenance
 
@@ -105,51 +118,36 @@ pins the application and kernel sources. The host Make target takes
 also needs the ARM Linux cross compiler, Linux headers, cpio and gzip.
 Generated output goes under `_/out/accelerometer`.
 
-- `host` checks 256 padded frames against the original drawing code and
-  tests missing, future, repeated, expired, malformed and out-of-range events,
-  failed presentation and recovery. Timings cover model and rasterization
-  into touched host memory only. Host tests also use a temporary filesystem,
-  check evdev frames and gestures, and generate reference images for Home
-  and Files.
-- `ramdisk` links without libc, checks for unresolved symbols and dynamic
-  segments, then records sizes and SHA-256 for each executable and the archive.
-- The virtual test boots a generic Cortex-A15 with 256 MiB, Linux 5.15.149
-  with virtio-gpu and an absolute tablet. Only the test kernel contains [virt_sensor.c](virt_sensor.c).
-  The first pose replays the A1 receipt rounded to six decimal places.
-  Two other poses and a signal dropout are synthetic. [boot_test.py](boot_test.py)
-  checks the first virtual display image across ten fresh VM processes.
-  The first trial also compares the remaining poses and stale-screen output.
-  It then injects pointer events through the emulated tablet, checks both
-  Home pages, opens two files, and returns to the tilted instrument.
-  An eleventh boot omits the sensor and still exercises Files. No measurement
-  may appear on that boot. Screens must match the host references byte for
-  byte. A twelfth boot removes the virtual GPU but keeps the sensor. The
-  instrument must read and discard a fresh record while waiting for the
-  display. Files must still load, and there must be no instrument commit.
-  A thirteenth boot keeps the sensor openable but withholds data for 1.5 s
-  from its first read. The test kernel logs `first_read_ns` so display
-  setup does not count toward that delay. This crosses the one-second waiting
-  diagnostic. The test requires the wait, a later fresh replay, the first
-  commit and matching virtual pixels. The delay is a test input only.
+- `host` compares 256 padded frames with the upstream renderer. It checks
+  selection, stale focus, failed KMS commits, freshness, touch hotplug,
+  editor operations, folder traversal, preview bounds and Home pages.
+- `ramdisk` links five static ARMv7 ELF programs, checks unresolved symbols
+  and dynamic segments, and records byte sizes and SHA-256. The ramdisk
+  contains an empty mount point, with no demo files beneath it.
+- [boot_test.py](boot_test.py) uses mke2fs and debugfs from e2fsprogs to
+  prepare a separate expendable public disk in the test output directory.
+  It boots a Cortex-A15 virtual machine with 256 MiB, Linux 5.15.149,
+  virtio-gpu, an absolute tablet and, where indicated, a read-only virtio
+  drive. Only the test kernel includes [sensor replay](virt_sensor.c).
+  Ten fresh instrument boots verify the first virtual pixels. The first
+  also covers movement, expiry, recovery, Home and both other programs.
+  Additional cases cover absent and delayed sensors, absent display,
+  FastChat typing and draft retention without sensor or disk, direct
+  Material Files navigation with no sensor, directory reading without
+  display, a missing disk and launching from the touch picker. Host and guest captures must agree byte for
+  byte. Normal application switches must not reopen the display.
 
 ## Reading the boot results
 
-`boot-attempts.tsv` records each attempted boot before QEMU starts. An
-interruption leaves `INCOMPLETE`. An exception records `FAIL` with the
-diagnostic and stops the run. A missing device can pass its own control
-only when the guest behaves as expected. For example, `unshown_sample_ns`
-is required without a GPU. The guest emits `sample_ns` only after successful
-presentation, so that event fails either missing-device control.
-
-The test removes any previous `virtual-boot.tsv` before starting. It publishes
-a new table of ten normal boots only after all thirteen boots pass. In that
-table, `guest_pid1_to_all_ns` measures from PID 1 to the **last** of three milestones in
-the guest. Those are the first valid instrument commit, Files completing
-its initial directory read, and init opening a recognized input device.
-It excludes on-demand Home startup and subsequent app switching. The
-screen capture separately proves that the first image reached the virtual
-display. These tests exercise a page change on release. They do not
-establish a 20 ms touch-to-light latency.
+`boot-attempts.tsv` records each attempt, including failures and incomplete
+runs. `virtual-boot.tsv` contains ten ordinary instrument trials only after
+all controls pass. The storage field describes attached hardware. An actual
+directory read requires `files_ready_ns`. PID 1 no longer launches Files
+during ordinary Accelerometer timing. The timing table replaces the old
+Files-ready column with `guest_pid1_to_display_open_ns`. The last milestone
+in `guest_pid1_to_all_ns` is now the later of the first valid instrument
+commit and input discovery. Do not compare this with the former three-event
+metric. A commit alone does not prove that visible pixels changed.
 
 The guest clock begins in Linux. The host timer begins before launching QEMU
 and includes emulator startup, guest execution and screen capture. Neither

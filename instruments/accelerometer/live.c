@@ -22,8 +22,10 @@ enum action update(struct live *state, const struct sample *sample)
         now = now_ns();
         if (result != REJECTED && current(sample->boottime_ns, now)) {
             int status = result == DRAWN ? screen_submit(sample->boottime_ns) : 1;
-            if (status < 0)
-                return WAITING;
+            if (status < 0) {
+                now = now_ns();
+                goto check_expiry;
+            }
             if (!status) {
                 state->painted = state->visible = 0;
                 return DISPLAY_FAILED;
@@ -36,6 +38,7 @@ enum action update(struct live *state, const struct sample *sample)
             return result == DRAWN ? PRESENTED : RENEWED;
         }
     }
+check_expiry:
     /* A stalled or faulty source cannot leave a frozen reading on screen. */
     if (state->visible && !current(state->last_ns, now)) {
         state->painted = state->visible = 0;
