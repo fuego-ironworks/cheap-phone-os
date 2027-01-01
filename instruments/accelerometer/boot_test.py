@@ -29,7 +29,8 @@ def command(vm, name, **arguments):
 
 def boot(kernel, trial):
     absent = trial == 0
-    path = Path("absent.log" if absent else f"replay-{trial}.log")
+    headless = trial == -1
+    path = Path("no-display.log" if headless else "absent.log" if absent else f"replay-{trial}.log")
     path.unlink(missing_ok=True)
     serial = "console=ttyAMA0 rdinit=/init panic=1 loglevel=4"
     if absent:
@@ -37,7 +38,7 @@ def boot(kernel, trial):
     args = ["qemu-system-arm", "-M", "virt", "-cpu", "cortex-a15", "-m", "256M",
             "-nic", "none", "-no-reboot", "-nodefaults", "-display", "none",
             "-global", "virtio-mmio.force-legacy=false",
-            "-device", "virtio-gpu-device,xres=720,yres=1280,edid=off",
+            *([] if headless else ["-device", "virtio-gpu-device,xres=720,yres=1280,edid=off"]),
             "-device", "virtio-tablet-device",
             "-serial", "file:" + str(path), "-qmp", "stdio",
             "-kernel", kernel, "-initrd", "accelerometer.cpio.gz", "-append", serial]
@@ -46,7 +47,9 @@ def boot(kernel, trial):
         try:
             command(vm, "qmp_capabilities")
             print("input devices", command(vm, "query-mice"))
-            if absent:
+            if headless:
+                check_no_display(vm, path)
+            elif absent:
                 wait_for_missing(vm, path)
                 exercise(vm, path, absent=True)
             else:
@@ -76,11 +79,27 @@ def log(path):
     return text
 
 
+def check_no_display(vm, path):
+    # Retain the replay sensor and both children. Only the video device is absent.
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        serial = log(path)
+        if ("accel first_commit" in serial or "accel missing_sensor" in serial
+                or "accel buffers_ns" in serial or vm.poll() is not None):
+            raise RuntimeError("unexpected result without a video device")
+        if all(re.search("accel " + name + r" [0-9]+\s", serial)
+               for name in ("missing_screen", "files_ready_ns", "unshown_sample_ns")):
+            print("QEMU no display: sensor readable and Files loaded, no instrument commit")
+            return
+        time.sleep(.025)
+    raise RuntimeError("missing no-display evidence")
+
+
 def wait_for_missing(vm, path):
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
         serial = log(path)
-        if "accel waiting_for_sample_ns" in serial:
+        if "accel waiting_for_sample_ns" in serial and "accel input_ready_ns" in serial:
             if ("accel missing_sensor" not in serial or "accel first_commit" in serial
                     or vm.poll() is not None):
                 raise RuntimeError("absent sensor committed a reading or guest exited")
@@ -189,6 +208,7 @@ def capture(vm, start, path, check_motion):
 if __name__ == "__main__":
     rows = [boot(sys.argv[1], trial) for trial in range(1, 11)]
     boot(sys.argv[1], 0)
+    boot(sys.argv[1], -1)
     names = ["host_launch_to_verified_pixels_ns", "guest_boot_clock_at_commit_ns",
              "guest_pid1_to_commit_ns", "guest_pid1_to_app_ns",
              "guest_pid1_to_files_ready_ns", "guest_pid1_to_input_ns", "guest_pid1_to_all_ns"]

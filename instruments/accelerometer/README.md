@@ -123,7 +123,10 @@ Generated output goes under `_/out/accelerometer`.
   Home pages, opens two files, and returns to the tilted instrument.
   An eleventh boot omits the sensor and still exercises Files. No measurement
   may appear on that boot. Screens must match the host references byte for
-  byte. Each run saves its timing series in `virtual-boot.tsv`.
+  byte. A twelfth boot removes the virtual GPU but keeps the sensor. The
+  instrument must read and discard a fresh record while waiting for the
+  display. Files must still load, and there must be no instrument commit.
+  The ten normal boots supply the timing series in `virtual-boot.tsv`.
 
 The last column measures from PID 1 to the **last** of three milestones in
 the guest. Those are the first valid instrument commit, Files completing

@@ -16,7 +16,7 @@ __attribute__((noreturn)) void _start(void)
         for (;;)
             os_wait(-1, -1);
     }
-    int warned_screen = 0, warned_sensor = 0, waiting = 0;
+    int unshown = 0, warned_screen = 0, warned_sensor = 0, waiting = 0;
     for (;;) {
         struct command message;
         while (os_receive(&message)) {
@@ -43,10 +43,21 @@ __attribute__((noreturn)) void _start(void)
                 warned_sensor = 1;
             }
         }
+        struct sample s;
         if (!screen_open()) {
             if (!warned_screen) {
                 mark("missing_screen", now_ns());
                 warned_screen = 1;
+            }
+            /* Report a working source independently of the panel. Discard
+             * this record. Only a fresh read after screen_open may draw. */
+            if (fd >= 0 && !unshown && os_read(fd, &s, sizeof s) == sizeof s &&
+                s.format == FORMAT_ACC1 && s.boottime_ns > start) {
+                uint64_t now = now_ns();
+                if (s.boottime_ns <= now && now - s.boottime_ns < MAX_AGE_NS) {
+                    mark("unshown_sample_ns", s.boottime_ns);
+                    unshown = 1;
+                }
             }
             os_wait(0, 10);
             continue;
@@ -54,7 +65,6 @@ __attribute__((noreturn)) void _start(void)
         if (!panel)
             panel = now_ns();
 
-        struct sample s;
         long n = fd < 0 ? -11 : os_read(fd, &s, sizeof s);
         if (n != (long)sizeof s && n != -11 /* EAGAIN */ && n != -4 /* EINTR */) {
             os_close(fd);

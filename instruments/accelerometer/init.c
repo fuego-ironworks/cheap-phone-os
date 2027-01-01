@@ -87,8 +87,12 @@ __attribute__((noreturn)) void _start(void)
                 mark("child_exited", pid);
                 os_close(children[i].pipe);
                 children[i].pid = 0;
-                if (i == foreground && i != HOME)
-                    focus(HOME);
+                if (i == foreground) {
+                    if (i != HOME)
+                        focus(HOME);
+                    else if (children[page].pid > 0)
+                        focus(page);
+                }
                 break;
             }
         }
