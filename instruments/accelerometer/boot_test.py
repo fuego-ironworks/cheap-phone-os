@@ -120,12 +120,14 @@ def boot(kernel, trial):
             except subprocess.TimeoutExpired:
                 vm.kill()
             if path.exists():
-                print(path.read_text(errors="replace")[-5500:])
+                print(path.read_text(errors="replace")[-9000:])
     # Recheck the complete trace, including any events after the last poll.
     serial = log(path)
     if not headless and serial.count("accel display_open_ns ") != 1:
         raise RuntimeError("expected exactly one KMS acquisition")
-    if first == "home":
+    if trial == "display":
+        display_costs(serial)
+    elif first == "home":
         validate_picker(serial, opened=True)
     elif first != "accelerometer":
         validate_selected(serial, trial)
@@ -300,6 +302,13 @@ def validate_picker(serial, opened):
         raise RuntimeError(f"picker: incorrect program launch {fields}")
 
 
+def idle_after_commit(fields):
+    for key, _ in reversed(fields):
+        if key in ("idle_pages", "commit_ns"):
+            return key == "idle_pages"
+    return False
+
+
 def display_costs(serial):
     fields = events(serial)
 
@@ -315,20 +324,39 @@ def display_costs(serial):
     expected = [0]*9 + [3]*3 + [2]*2 + [3]*2 + [1]*6 + [3]*2 + [0]
     copies, durations = values("copy_bytes"), values("copy_ns")
     pages, commits = values("resident_pages"), values("commit_ns")
-    if (values("renderer") != expected or copies != [3686400]*25
+    payload = [3686400]*2 + [984960]*7 + [3686400]*16
+    if (values("renderer") != expected or copies != payload
             or len(durations) != 25 or len(commits) != 25 or min(durations) <= 0
             or commits != sorted(commits) or len(pages) != 25 or values("mincore_failed")
-            or values("new_pages") != [0]*4 or pages[:9] != [901]*9 or pages[-1] != 3604):
+            or values("new_pages") != [0]*4 or pages[:9] != [901]*9 or not values("idle_pages")
+            or values("idle_pages")[-1] != 904 or not idle_after_commit(fields)
+            or values("pending_clear_ns") or values("skipped_request")):
         raise RuntimeError(f"unexpected display trace {fields}")
+    focus = None
+    handoffs = []
+    for key, value in fields:
+        if key == "focus_ns":
+            if focus is not None:
+                raise RuntimeError("missing commit before next focus")
+            focus = value
+        elif key == "commit_ns" and focus is not None:
+            handoffs.append(value - focus)
+            focus = None
+    if len(handoffs) != 11 or focus is not None or min(handoffs) <= 0:
+        raise RuntimeError(f"incomplete focus trace {handoffs}")
+    print("QEMU switch to commit ns", [handoffs[i] for i in (1, 4, 5, 7, 8, 10)])
     print("QEMU display pitches", pitches, "sizes", sizes, "copies", len(copies),
-          "bytes", sum(copies), "last resident pages", pages[-1],
+          "bytes", sum(copies), "idle pages", values("idle_pages")[-1],
           "pose copy ns", durations[:9])
     return sum(copies)
 
 
 def exercise_display(vm, path):
     deadline = time.monotonic() + 8
-    while not dict(events(log(path))).get("input_ready_ns") or not dict(events(log(path))).get("first_commit_ns"):
+    while True:
+        ready = dict(events(log(path)))
+        if ready.get("input_ready_ns") and ready.get("first_commit_ns"):
+            break
         if time.monotonic() >= deadline or vm.poll() is not None:
             raise RuntimeError("display probe not ready")
         time.sleep(.01)
@@ -338,11 +366,13 @@ def exercise_display(vm, path):
     exercise(vm, path)
     # The last scanout may be visible before its serial markers arrive.
     deadline = time.monotonic() + 2
-    while sum(k == "resident_pages" for k, _ in events(log(path))) < 25:
+    while True:
+        fields = events(log(path))
+        if sum(k == "resident_pages" for k, _ in fields) >= 25 and idle_after_commit(fields):
+            break
         if time.monotonic() >= deadline:
             raise RuntimeError("incomplete display trace")
         time.sleep(.01)
-    display_costs(log(path))
 
 
 def exercise_picker(vm, path):

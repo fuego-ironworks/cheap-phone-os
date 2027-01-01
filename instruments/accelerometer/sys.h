@@ -23,7 +23,7 @@ long os_frame_pages(struct frame *frame);
 struct child { long pid; int pipe, requests, replies; struct frame *frame; };
 void os_release(struct child *child);
 int os_ack(int fd, int status);
-int os_flip(uint32_t generation, uint64_t timestamp);
+int os_flip(uint32_t generation, uint64_t timestamp, uint32_t operation);
 uint32_t os_generation(void);
 long os_pid(void);
 long os_start(const char *path, struct child *child);

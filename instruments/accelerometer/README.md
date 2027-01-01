@@ -42,7 +42,7 @@ entries are omitted.
 [Accelerometer](accelerometer.c) opens the sensor only when active.
 [live.c](live.c) checks timestamp, units and format, rejects duplicates and
 checks sample age again after drawing. The owner repeats the 100 ms freshness
-check after the copy and before KMS submission. A stalled visible reading
+check before copying and again just before KMS submission. A stalled visible reading
 expires to a blank field. The [original four-byte model](instrument.c),
 reconstructed sevenths, bars and type layout are retained. A repeated
 visible value renews freshness without another display update.
@@ -54,8 +54,27 @@ one independent renderer with fork and exec. It alone links [the DRM/KMS
 backend](screen.c). It keeps two 720 × 1280 XRGB8888 buffers open across
 switches. Together these take 7,372,800 bytes at tight pitch. Each launched
 renderer has its own shared memory file with one 3,686,400-byte pixel area
-and a readiness word. Rendering now costs one extra copy per submitted
-frame. Measure this tradeoff on the actual device.
+and a four-byte readiness word. The parent and child map the same backing.
+The file occupies 901 pages when populated on the 4 KiB virtual guest.
+
+After receiving the hide command, the renderer has finished drawing and
+received any outstanding acknowledgement. It punches a hole in the first
+900 pages of its own memory file. The readiness word lives on the last page.
+The virtual mapping, application state and process survive. The next focus
+requires a full repaint and can incur page faults. Unsupported hole punching
+leaves the old allocation in place. The owner never discards another process's
+pixels while a writer might still be using them. Exit releases the mapping.
+
+Each UI frame and the first two accepted poses of a new instrument view
+copy 3,686,400 bytes. The renderer reuses its static title after one sample.
+PID 1 needs two successful alternating commits before both destinations have
+that title. It then [copies](transfer.h) all three 114-row reading areas
+starting at rows 512, 768 and 1024 (984,960 bytes), including any pixels that
+must be erased from two frames ago. Recheck these bounds on a layout change.
+Focus, clear and display failure invalidate reuse. On expiry the instrument
+requests a direct fill in the owner's back buffer. A clear carries no pixels.
+The communication protocol and frame layout require rebuilding all five
+binaries together.
 
 A renderer gets commands on standard input, the shared file on descriptor
 3, a request pipe on 4 and a reply pipe on 5. It cannot modify its frame
@@ -119,7 +138,8 @@ also needs the ARM Linux cross compiler, Linux headers, cpio and gzip.
 Generated output goes under `_/out/accelerometer`.
 
 - `host` compares 256 padded frames with the upstream renderer. It checks
-  selection, stale focus, failed KMS commits, freshness, touch hotplug,
+  direct drawing and full and bounded transfers to alternating padded
+  destinations, selection, stale focus, failed KMS commits, freshness, touch hotplug,
   editor operations, folder traversal, preview bounds and Home pages.
 - `ramdisk` links five static ARMv7 ELF programs, checks unresolved symbols
   and dynamic segments, and records byte sizes and SHA-256. The ramdisk
@@ -136,6 +156,25 @@ Generated output goes under `_/out/accelerometer`.
   Material Files navigation with no sensor, directory reading without
   display, a missing disk and launching from the touch picker. Host and guest captures must agree byte for
   byte. Normal application switches must not reopen the display.
+
+## Display cost experiment
+
+After the ordinary boots, [the test](boot_test.py) runs one separate
+`test.display` boot. The virtual kernel cycles three poses three times at
+half-second intervals. The host compares every image with the existing
+reference pixels, then exercises the same 16 navigation actions. The probe
+requires one display acquisition, 25 commits, no stalled handoff clear and
+an idle snapshot of 904 resident renderer pages after visiting all four
+programs. Read `display.log` in the workflow artifact. The full-copy control
+is [the instrumentation commit](https://github.com/fuego-ironworks/cheap-phone-os/commit/6384e2a6ee91cc286202bc1e81b719ca6cb6a58f).
+
+The trace records pitch and allocation bytes per KMS slot, resident pages
+per new file and summed across live files using mincore, bytes per transfer
+and guest time around the copy loop. The later snapshot runs on a subsequent
+event-loop turn at least 50 ms after a commit. The six switch intervals
+begin at focus entry and end after the blocking KMS call. Serial diagnostics
+perturb this separate run. Host timings use ordinary memory and omit IPC
+and KMS. Neither experiment establishes physical bandwidth or visibility.
 
 ## Reading the boot results
 

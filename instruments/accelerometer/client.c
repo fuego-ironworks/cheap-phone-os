@@ -19,7 +19,12 @@ struct surface screen_back(void)
 
 int screen_submit(uint64_t sample_ns)
 {
-    return os_flip(os_generation(), sample_ns);
+    return os_flip(os_generation(), sample_ns, FRAME_PIXELS);
+}
+
+int screen_clear_reading(void)
+{
+    return os_flip(os_generation(), 0, CLEAR_READING);
 }
 
 int screen_present(void)

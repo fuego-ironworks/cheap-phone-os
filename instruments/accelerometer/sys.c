@@ -4,6 +4,7 @@
 #include "sys.h"
 #include "frame.h"
 #include <linux/inotify.h>
+#include <linux/falloc.h>
 #include <linux/stat.h>
 #include <asm/errno.h>
 
@@ -206,6 +207,14 @@ int os_receive(struct command *message)
         return 0;
     if (message->op == '+')
         generation = message->generation;
+    if (message->op == '-') {
+        /* Only the writer knows that drawing and any outstanding request
+         * have finished. Discard the pixel prefix of this memfd in both
+         * mappings. ARM EABI passes each 64-bit range as low, high.
+         * Unsupported hole punching just retains the old backing. */
+        invoke(__NR_fallocate, FRAME_FD, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+               0, 0, sizeof(((struct frame *)0)->pixels), 0);
+    }
     return 1;
 }
 
@@ -219,9 +228,9 @@ int os_ack(int fd, int status)
     return packet(__NR_write, fd, &status, sizeof status);
 }
 
-int os_flip(uint32_t token, uint64_t timestamp)
+int os_flip(uint32_t token, uint64_t timestamp, uint32_t operation)
 {
-    struct request request = {timestamp, token, 0};
+    struct request request = {timestamp, token, operation};
     int status;
     if (!packet(__NR_write, REQUEST_FD, &request, sizeof request)
         || !packet(__NR_read, REPLY_FD, &status, sizeof status))

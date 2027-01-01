@@ -16,7 +16,6 @@ struct live {
     uint64_t last_ns;
     unsigned code;
     int visible;
-    unsigned painted; /* alternating buffers with a known static title */
 };
 
 enum action { WAITING, RENEWED, PRESENTED, EXPIRED, DISPLAY_FAILED };
