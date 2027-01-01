@@ -1,0 +1,31 @@
+name: Boot evidence checks
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/boot-receipts.yml'
+      - 'kernel/experiments/receipts/**'
+      - 'kernel/experiments/minimal/**'
+      - 'kernel/experiments/handoff/screen_fb.c'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    name: Host controls and archived virtual timings
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Reject missing donor capabilities and malformed images
+        run: python3 -B kernel/experiments/receipts/test_compare.py
+      - name: Check framebuffer geometry and publication
+        run: |
+          mkdir -p _/out
+          cc -std=c11 -Wall -Wextra -Werror -O2 -Iinstruments/accelerometer kernel/experiments/receipts/test_screen.c -o _/out/test_screen
+          _/out/test_screen
+      - name: Recalculate guest medians from archived logs
+        run: python3 -B kernel/experiments/receipts/summary.py
