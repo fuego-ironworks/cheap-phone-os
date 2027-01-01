@@ -27,6 +27,14 @@ Android APKs or access private storage.
 The ARM tests boot virtual hardware. [Firmware and physical display startup](hardware/miro-a1/display-startup.md)
 remain unmeasured on the MIRO A1.
 
+## Kernel experiments
+
+[Three boot experiments and measured results](kernel/experiments/README.md)
+cover kernel trimming with Binder retained, overlapping input initialization,
+and Accelerometer on bare ARM followed by Linux on the same virtual display.
+The [Genode PinePhone comparison](kernel/experiments/pinephone.md) traces
+shared controls to preserve on the 1H10 reference platform.
+
 ## Upstream
 
 Canonical source:
