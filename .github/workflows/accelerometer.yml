@@ -27,6 +27,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends bc bison flex libssl-dev gcc-arm-linux-gnueabi linux-libc-dev-armel-cross libc6-dev-armel-cross cpio qemu-system-arm
+      - uses: actions/checkout@v4
+        with:
+          repository: Ashtray-Archer/utilities-android-phone-user
+          ref: 3d3422f69166074a89d23e3bfb229cd31e91010e
+          path: _/accelerometer-source
+          persist-credentials: false
+      - name: Build and verify the same renderer on host and ARM
+        run: make -f instruments/accelerometer/Makefile all
       - uses: actions/cache/restore@v4
         id: kernel
         with:
@@ -55,3 +63,19 @@ jobs:
         run: |
           curl --fail --location --retry 3 https://raw.githubusercontent.com/MotorolaMobilityLLC/kernel-sprd/c4e610cd833c47f08969678fa58f9bfcb57bd3a5/drivers/iio/sprd_hub/shub_core.c > _/out/shub_core.c
           python3 kernel/experiments/accelerometer/test_slots.py _/out/shub_core.c
+      - name: Boot with the recorded input, simulated tilt, and missing sensor
+        run: |
+          cd _/out/accelerometer
+          timeout 45s python3 -u ../../../instruments/accelerometer/boot_test.py ../virt/zImage
+      - name: Save non-flashable instrument and test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: accelerometer-virt-test
+          path: |
+            _/out/accelerometer/accelerometer.cpio.gz
+            _/out/accelerometer/SHA256SUMS
+            _/out/accelerometer/root/init
+            _/out/accelerometer/*.log
+            _/out/accelerometer/guest-*.ppm
+          if-no-files-found: warn
