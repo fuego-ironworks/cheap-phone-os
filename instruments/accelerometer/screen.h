@@ -13,6 +13,7 @@ struct surface {
 };
 
 int screen_open(void);
+void screen_report(void);
 /* A frame that lost focus or expired in transit returns -1. */
 int screen_submit(uint64_t sample_ns);
 struct surface screen_back(void);

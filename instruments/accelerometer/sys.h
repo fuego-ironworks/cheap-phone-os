@@ -19,6 +19,7 @@ struct command { unsigned short op, x, y; uint32_t generation; };
 struct poll_slot { int fd; short events, revents; };
 void os_poll(struct poll_slot *slots, unsigned count, int timeout);
 struct frame;
+long os_frame_pages(struct frame *frame);
 struct child { long pid; int pipe, requests, replies; struct frame *frame; };
 void os_release(struct child *child);
 int os_ack(int fd, int status);

@@ -19,6 +19,7 @@ long os_start(const char *path, struct child *child)
     return child->pid;
 }
 int os_send(int fd, struct command message) { if (full) return 0; last[fd] = message; return 1; }
+long os_frame_pages(struct frame *frame) { (void)frame; assert(0); }
 uint64_t now_ns(void) { return clock_ns; }
 void mark(const char *key, uint64_t value)
 {

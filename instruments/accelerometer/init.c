@@ -5,6 +5,7 @@
 #include "screen.h"
 #include "sys.h"
 #include "touch.h"
+#include "transfer.h"
 
 enum { HOME = APP_COUNT, COUNT, NONE = COUNT };
 static struct child children[COUNT];
@@ -12,6 +13,7 @@ static unsigned foreground = NONE, page;
 static uint32_t generation;
 static int display, public_disk, visible;
 static uint64_t clear_at;
+static int trace_display;
 
 static int prefix(const char *s, const char *key)
 {
@@ -27,7 +29,7 @@ static unsigned first_program(const char *line)
 {
     unsigned result = ACCEL_PAGE;
     int seen = 0, volumes = 0;
-    public_disk = 0;
+    public_disk = trace_display = 0;
     while (*line) {
         if (*line <= ' ') {
             ++line;
@@ -38,6 +40,8 @@ static unsigned first_program(const char *line)
             ++end;
         if (end - line == 2 && prefix(line, "--"))
             break;
+        if (end-line == 12 && prefix(line, "test.display"))
+            trace_display = 1;
         int n = prefix(line, "cheap.first=");
         if (n) {
             result = HOME;
@@ -77,12 +81,16 @@ static int send(unsigned target, unsigned op, unsigned x, unsigned y, uint32_t t
 static int focus(unsigned target, unsigned selection)
 {
     struct child *child = &children[target];
+    if (trace_display)
+        mark("focus_ns", now_ns());
     if (!child->pid) {
         const char *path = target == HOME ? "/home" : app_paths[target];
         if (os_start(path, child) <= 0) {
             mark("spawn_failed", now_ns());
             return 0;
         }
+        if (trace_display)
+            mark("new_pages", os_frame_pages(child->frame));
         publish_status();
     }
     int switching = foreground != NONE && foreground != target && children[foreground].pid;
@@ -130,15 +138,32 @@ static int present(unsigned target, struct request request)
         return FAILED;
     const unsigned *src = children[target].frame->pixels;
     struct surface dst = screen_back();
-    for (unsigned y = 0; y < 1280; ++y)
-        for (unsigned x = 0; x < 720; ++x)
-            dst.pixels[y*dst.stride+x] = src[y*720+x];
+    uint64_t start = trace_display ? now_ns() : 0;
+    unsigned bytes = transfer_pixels(dst, src, 0);
+    uint64_t elapsed = trace_display ? now_ns() - start : 0;
     if (request.sample_ns) {
         uint64_t now = now_ns();
         if (request.sample_ns > now || now - request.sample_ns >= MAX_AGE_NS)
             return SUPERSEDED;
     }
     if (screen_present()) {
+        if (trace_display) {
+            mark("commit_ns", now_ns());
+            mark("renderer", target);
+            mark("copy_bytes", bytes);
+            mark("copy_ns", elapsed);
+            unsigned pages = 0;
+            for (unsigned i = 0; i < COUNT; ++i) {
+                if (children[i].pid) {
+                    long n = os_frame_pages(children[i].frame);
+                    if (n < 0)
+                        mark("mincore_failed", i);
+                    else
+                        pages += n;
+                }
+            }
+            mark("resident_pages", pages);
+        }
         visible = 1;
         clear_at = 0;
         return COMMITTED;
@@ -220,6 +245,8 @@ __attribute__((noreturn)) void _start(void)
         if (!display) {
             if (screen_open()) {
                 mark("display_open_ns", now_ns());
+                if (trace_display)
+                    screen_report();
                 display = 1;
                 publish_status();
             } else if (!warned) {

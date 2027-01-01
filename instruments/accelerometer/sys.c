@@ -229,6 +229,19 @@ int os_flip(uint32_t token, uint64_t timestamp)
     return status;
 }
 
+/* Snapshot a shared file once, not once per address space. The ARM virt
+ * experiment uses 4 KiB pages. No demand fault or pixel read is needed. */
+long os_frame_pages(struct frame *frame)
+{
+    unsigned char pages[(sizeof(*frame) + 4095) / 4096];
+    if (invoke(__NR_mincore, (long)frame, sizeof(*frame), (long)pages, 0, 0, 0) < 0)
+        return -1;
+    long count = 0;
+    for (unsigned i = 0; i < sizeof(pages); ++i)
+        count += pages[i] & 1;
+    return count;
+}
+
 void os_release(struct child *child)
 {
     os_unmap(child->frame, sizeof(struct frame));

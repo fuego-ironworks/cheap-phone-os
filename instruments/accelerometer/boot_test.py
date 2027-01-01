@@ -64,6 +64,8 @@ def boot(kernel, trial):
     serial = "console=ttyAMA0 rdinit=/init panic=1"
     serial += " loglevel=7" if trial == "late-sensor" else " loglevel=4"
     serial += " cheap.first=" + first + " cheap.files=vda"
+    if trial == "display":
+        serial += " test.display"
     if absent:
         serial += " test.no_accelerometer"
     elif trial == "late-sensor":
@@ -83,7 +85,10 @@ def boot(kernel, trial):
         try:
             command(vm, "qmp_capabilities")
             print("input devices", command(vm, "query-mice"))
-            if first == "home":
+            if trial == "display":
+                exercise_display(vm, path)
+                result = None
+            elif first == "home":
                 exercise_picker(vm, path)
                 result = None
             elif first != "accelerometer":
@@ -295,6 +300,51 @@ def validate_picker(serial, opened):
         raise RuntimeError(f"picker: incorrect program launch {fields}")
 
 
+def display_costs(serial):
+    fields = events(serial)
+
+    def values(key):
+        return [value for event, value in fields if event == key]
+
+    pitches, sizes = values("pitch_bytes"), values("buffer_bytes")
+    if (len(pitches) != 2 or len(sizes) != 2 or
+            any(p < 2880 or p % 4 or n < 1280*p for p, n in zip(pitches, sizes))):
+        raise RuntimeError("invalid KMS allocation trace")
+    # Nine poses, then the exact 16 inputs in exercise(). Repeated readings
+    # should renew freshness without causing any additional submissions.
+    expected = [0]*9 + [3]*3 + [2]*2 + [3]*2 + [1]*6 + [3]*2 + [0]
+    copies, durations = values("copy_bytes"), values("copy_ns")
+    pages, commits = values("resident_pages"), values("commit_ns")
+    if (values("renderer") != expected or copies != [3686400]*25
+            or len(durations) != 25 or len(commits) != 25 or min(durations) <= 0
+            or commits != sorted(commits) or len(pages) != 25 or values("mincore_failed")
+            or values("new_pages") != [0]*4 or pages[:9] != [901]*9 or pages[-1] != 3604):
+        raise RuntimeError(f"unexpected display trace {fields}")
+    print("QEMU display pitches", pitches, "sizes", sizes, "copies", len(copies),
+          "bytes", sum(copies), "last resident pages", pages[-1],
+          "pose copy ns", durations[:9])
+    return sum(copies)
+
+
+def exercise_display(vm, path):
+    deadline = time.monotonic() + 8
+    while not dict(events(log(path))).get("input_ready_ns") or not dict(events(log(path))).get("first_commit_ns"):
+        if time.monotonic() >= deadline or vm.poll() is not None:
+            raise RuntimeError("display probe not ready")
+        time.sleep(.01)
+    verify = verifier(vm, path, "display")
+    for pose in ("a1", "flat", "tilted") * 3:
+        verify(pose)
+    exercise(vm, path)
+    # The last scanout may be visible before its serial markers arrive.
+    deadline = time.monotonic() + 2
+    while sum(k == "resident_pages" for k, _ in events(log(path))) < 25:
+        if time.monotonic() >= deadline:
+            raise RuntimeError("incomplete display trace")
+        time.sleep(.01)
+    display_costs(log(path))
+
+
 def exercise_picker(vm, path):
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline:
@@ -490,3 +540,5 @@ def run(kernel):
 
 if __name__ == "__main__":
     run(sys.argv[1])
+    # Keep profiling and its serial output out of the ordinary timing series.
+    boot(sys.argv[1], "display")
