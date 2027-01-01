@@ -21,7 +21,10 @@ enum action update(struct live *state, const struct sample *sample)
             state->painted == 2, state->visible ? &state->code : 0, &candidate);
         now = now_ns();
         if (result != REJECTED && current(sample->boottime_ns, now)) {
-            if (result == DRAWN && !screen_present()) {
+            int status = result == DRAWN ? screen_submit(sample->boottime_ns) : 1;
+            if (status < 0)
+                return WAITING;
+            if (!status) {
                 state->painted = state->visible = 0;
                 return DISPLAY_FAILED;
             }
@@ -39,7 +42,8 @@ enum action update(struct live *state, const struct sample *sample)
         for (unsigned y = 0; y < 1280; ++y)
             for (unsigned x = 0; x < 720; ++x)
                 back.pixels[y * back.stride + x] = 0xff181818;
-        return screen_present() ? EXPIRED : DISPLAY_FAILED;
+        int status = screen_present();
+        return status < 0 ? WAITING : status ? EXPIRED : DISPLAY_FAILED;
     }
     return WAITING;
 }

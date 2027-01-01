@@ -11,7 +11,6 @@ __attribute__((noreturn)) void _start(void)
         struct command message;
         while (os_receive(&message)) {
             if (message.op == '-') {
-                screen_close();
                 dirty = 0;
             } else if (message.op == '+') {
                 page = message.x;
@@ -21,7 +20,7 @@ __attribute__((noreturn)) void _start(void)
         if (dirty && screen_open()) {
             struct surface back = screen_back();
             home_draw(back.pixels, back.stride, page);
-            if (screen_present()) {
+            if (screen_present() == 1) {
                 dirty = 0;
                 mark("home_commit_ns", now_ns());
             }

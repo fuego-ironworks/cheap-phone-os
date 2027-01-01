@@ -32,6 +32,18 @@ class Controls(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, event):
                 boot.control_ready(cases["no-display"] + trace(event + " 7"), "no-display")
 
+    def test_selected_isolation(self):
+        chat = trace("first_page 2", "chat_pid 2", "chat_commit_ns 4", "input_ready_ns 2")
+        boot.validate_selected(chat, "fastchat")
+        for extra in ("app_ns", "chat_pid", "files_ns", "missing_sensor"):
+            with self.assertRaises(RuntimeError):
+                boot.validate_selected(chat + trace(extra + " 8"), "fastchat")
+        waiting = trace("first_page 1", "files_pid 2", "input_ready_ns 3",
+                        "storage_wait_ns 5", "files_wait_commit_ns 6")
+        boot.validate_selected(waiting, "no-storage")
+        with self.assertRaises(RuntimeError):
+            boot.validate_selected(waiting + trace("files_ready_ns 10"), "no-storage")
+
     def test_delayed_read_requires_wait_and_new_sample(self):
         serial = trace("app_ns 1", "first_read_ns 21", "waiting_for_sample_ns 1000000020",
                        "buffers_ns 20", "sample_ns 1500000021", "first_commit_ns 1500000030")
@@ -64,12 +76,14 @@ class Reports(unittest.TestCase):
         timings = table("virtual-boot.tsv")
         attempts = table("boot-attempts.tsv")
         self.assertEqual([row["trial"] for row in timings], [str(i) for i in range(1, 11)])
-        self.assertEqual(len(attempts), 13)
-        self.assertEqual([row["trial"] for row in attempts[-3:]],
+        self.assertEqual(len(attempts), 17)
+        self.assertEqual([row["first_program"] for row in attempts[-4:]],
+                         ["fastchat", "material-files", "material-files", "material-files"])
+        self.assertEqual([row["trial"] for row in attempts[10:13]],
                          ["no-sensor", "no-display", "late-sensor"])
-        self.assertEqual(attempts[-3]["sensor"], "absent")
-        self.assertEqual(attempts[-2]["display"], "absent")
-        self.assertEqual(attempts[-1]["sensor"], "a1-replay-after-1500ms")
+        self.assertEqual(attempts[10]["sensor"], "absent")
+        self.assertEqual(attempts[11]["display"], "absent")
+        self.assertEqual(attempts[12]["sensor"], "a1-replay-after-1500ms")
         self.assertTrue(all(row["qemu_result"] == "PASS" for row in attempts))
         for row in timings + attempts:
             self.assertEqual(row["evidence"], "qemu-system")

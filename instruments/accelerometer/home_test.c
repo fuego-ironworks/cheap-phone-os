@@ -35,11 +35,13 @@ static void check_page(unsigned page, const char *filename)
 int main(void)
 {
     assert(!strcmp(app_paths[ACCEL_PAGE], "/accelerometer"));
-    assert(!strcmp(app_paths[FILES_PAGE], "/files"));
+    assert(!strcmp(app_paths[FILES_PAGE], "/material-files"));
+    assert(!strcmp(app_paths[CHAT_PAGE], "/fastchat"));
     home_draw(image, 719, ACCEL_PAGE);
     home_draw(image, STRIDE, APP_COUNT);
     assert(!image[0]);
     check_page(ACCEL_PAGE, "home.ppm");
     check_page(FILES_PAGE, "home-files.ppm");
+    check_page(CHAT_PAGE, "home-chat.ppm");
     return 0;
 }

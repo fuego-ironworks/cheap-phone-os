@@ -2,6 +2,10 @@
 #include <asm/unistd.h>
 #include <stddef.h>
 #include "sys.h"
+#include "frame.h"
+#include <linux/inotify.h>
+#include <linux/stat.h>
+#include <asm/errno.h>
 
 static inline long invoke(long id, long a, long b, long c, long d, long e, long f)
 {
@@ -78,10 +82,11 @@ int mount_devices(void)
     int fd = os_open("/dev/console", 2 | 0400); /* O_RDWR | O_NOCTTY */
     if (fd < 0)
         return 0;
-    for (int i = 0; i < 3; ++i)
+    /* Reserve the child protocol descriptors before opening pipes or devices. */
+    for (int i = 0; i <= REPLY_FD; ++i)
         if (invoke(__NR_dup2, fd, i, 0, 0, 0, 0) < 0)
             return 0;
-    if (fd > 2)
+    if (fd > REPLY_FD)
         os_close(fd);
     return result == 0;
 }
@@ -121,37 +126,161 @@ long os_pid(void)
     return invoke(__NR_getpid, 0, 0, 0, 0, 0, 0);
 }
 
-/* A single writer and a single reader per pipe. Each packet fits PIPE_BUF. */
+long os_openat(int directory, const char *name, int flags)
+{
+    return invoke(__NR_openat, directory, (long)name, flags, 0, 0, 0);
+}
+
+int os_regular(int fd)
+{
+    struct statx info;
+    return invoke(__NR_statx, fd, (long)"", 0x1000 /* AT_EMPTY_PATH */,
+                  STATX_TYPE, (long)&info, 0) == 0 && (info.stx_mask & STATX_TYPE)
+           && (info.stx_mode & 0170000) == 0100000;
+}
+
+int os_watch_input(void)
+{
+    int fd = invoke(__NR_inotify_init1, IN_NONBLOCK | IN_CLOEXEC, 0, 0, 0, 0, 0);
+    if (fd < 0)
+        return -1;
+    if (invoke(__NR_inotify_add_watch, fd, (long)"/dev/input",
+               IN_CREATE | IN_MOVED_TO | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF,
+               0, 0, 0) < 0) {
+        os_close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int os_boot_options(char *buffer, unsigned capacity)
+{
+    if (!capacity || invoke(__NR_mount, (long)"proc", (long)"/proc", (long)"proc",
+                            14, 0, 0) < 0)
+        return 0;
+    int fd = os_open("/proc/cmdline", 02000000);
+    if (fd < 0)
+        return 0;
+    long length = os_read(fd, buffer, capacity);
+    os_close(fd);
+    if (length < 0 || length >= (long)capacity)
+        return 0;
+    buffer[length] = 0;
+    return 1;
+}
+
+/* Only the explicitly designated public virtio volume. No fallback to userdata.
+ * MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC. */
+int os_mount_files(void)
+{
+    return invoke(__NR_mount, (long)"/dev/vda", (long)"/Files", (long)"ext2",
+                  15, 0, 0) == 0;
+}
+
+void os_poll(struct poll_slot *slots, unsigned count, int timeout)
+{
+    invoke(__NR_poll, (long)slots, count, timeout, 0, 0, 0);
+}
+
+/* One writer per pipe. Each packet fits PIPE_BUF. Only the renderer may
+ * block on a reply, and only after making exactly one request. */
+static int packet(int call, int fd, void *data, unsigned size)
+{
+    long n;
+    do {
+        n = invoke(call, fd, (long)data, size, 0, 0, 0);
+    } while (n == -EINTR);
+    return n == (long)size;
+}
+
 int os_send(int fd, struct command message)
 {
-    return invoke(__NR_write, fd, (long)&message, sizeof message, 0, 0, 0) == sizeof message;
+    return packet(__NR_write, fd, &message, sizeof message);
 }
+
+static uint32_t generation;
 
 int os_receive(struct command *message)
 {
-    return os_read(0, message, sizeof *message) == sizeof *message;
+    if (!packet(__NR_read, 0, message, sizeof *message))
+        return 0;
+    if (message->op == '+')
+        generation = message->generation;
+    return 1;
 }
 
-long os_start(const char *path, int *sender)
+uint32_t os_generation(void)
 {
-    int ends[2];
-    if (invoke(__NR_pipe2, (long)ends, 02000000 | 04000, 0, 0, 0, 0) < 0)
-        return -1; /* O_CLOEXEC | O_NONBLOCK */
-    long pid = invoke(__NR_fork, 0, 0, 0, 0, 0, 0);
+    return generation;
+}
+
+int os_ack(int fd, int status)
+{
+    return packet(__NR_write, fd, &status, sizeof status);
+}
+
+int os_flip(uint32_t token, uint64_t timestamp)
+{
+    struct request request = {timestamp, token, 0};
+    int status;
+    if (!packet(__NR_write, REQUEST_FD, &request, sizeof request)
+        || !packet(__NR_read, REPLY_FD, &status, sizeof status))
+        return FAILED;
+    return status;
+}
+
+void os_release(struct child *child)
+{
+    os_unmap(child->frame, sizeof(struct frame));
+    os_close(child->pipe);
+    os_close(child->requests);
+    os_close(child->replies);
+    *child = (struct child){0};
+}
+
+long os_start(const char *path, struct child *child)
+{
+    int ends[3][2] = {{-1,-1},{-1,-1},{-1,-1}};
+    struct frame *frame = NULL;
+    long pid = -1;
+    int mem = invoke(__NR_memfd_create, (long)"app-pixels", 1 /* CLOEXEC */, 0, 0, 0, 0);
+    if (mem < 0)
+        return -1;
+    if (invoke(__NR_ftruncate, mem, sizeof(*frame), 0, 0, 0, 0) < 0)
+        goto done;
+    frame = os_map(mem, sizeof(*frame), 0);
+    if (!frame)
+        goto done;
+    for (int i = 0; i < 3; ++i) {
+        int flags = 02000000 | (i == 2 ? 0 : 04000); /* CLOEXEC, NONBLOCK except reply */
+        if (invoke(__NR_pipe2, (long)ends[i], flags, 0, 0, 0, 0) < 0)
+            goto done;
+    }
+    pid = invoke(__NR_fork, 0, 0, 0, 0, 0, 0);
     if (!pid) {
-        const char *argv[] = { path, NULL };
-        const char *envp[] = { NULL };
-        if (invoke(__NR_dup2, ends[0], 0, 0, 0, 0, 0) == 0)
+        const char *argv[] = {path, NULL};
+        const char *envp[] = {NULL};
+        if (invoke(__NR_dup2, ends[0][0], 0, 0, 0, 0, 0) == 0
+            && invoke(__NR_dup2, mem, FRAME_FD, 0, 0, 0, 0) == FRAME_FD
+            && invoke(__NR_dup2, ends[1][1], REQUEST_FD, 0, 0, 0, 0) == REQUEST_FD
+            && invoke(__NR_dup2, ends[2][0], REPLY_FD, 0, 0, 0, 0) == REPLY_FD)
             invoke(__NR_execve, (long)path, (long)argv, (long)envp, 0, 0, 0);
         mark("exec_failed", now_ns());
         invoke(__NR_exit, 127, 0, 0, 0, 0, 0);
         __builtin_unreachable();
     }
-    os_close(ends[0]);
-    if (pid < 0)
-        os_close(ends[1]);
-    else
-        *sender = ends[1];
+    if (pid > 0) {
+        *child = (struct child){pid, ends[0][1], ends[1][0], ends[2][1], frame};
+        ends[0][1] = ends[1][0] = ends[2][1] = -1;
+    }
+done:
+    if (pid < 0 && frame)
+        os_unmap(frame, sizeof(*frame));
+    os_close(mem);
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 2; ++j)
+            if (ends[i][j] >= 0)
+                os_close(ends[i][j]);
     return pid;
 }
 
