@@ -1,0 +1,72 @@
+name: Bare ARM to Linux
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/instrument-handoff.yml'
+      - 'kernel/experiments/handoff/**'
+      - 'kernel/experiments/prelinux/**'
+      - 'instruments/accelerometer/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  input:
+    name: Same virtual framebuffer before and after Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      KERNEL: 458ce51d0356ee60c93f9f807d9827cf2a41643d
+      ARCH: arm
+      CROSS_COMPILE: arm-linux-gnueabi-
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
+          sudo apt-get install -y --no-install-recommends bc bison flex libssl-dev gcc-arm-linux-gnueabi linux-libc-dev-armel-cross libc6-dev-armel-cross cpio qemu-system-arm qemu-system-data seabios e2fsprogs device-tree-compiler
+      - uses: actions/checkout@v4
+        with:
+          repository: Ashtray-Archer/utilities-android-phone-user
+          ref: 3d3422f69166074a89d23e3bfb229cd31e91010e
+          path: _/accelerometer-source
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        id: kernel
+        with:
+          path: |
+            _/out/handoff/kernel.config
+            _/out/handoff/zImage
+            _/out/handoff/SHA256SUMS
+          key: handoff-arm-v1-${{ env.KERNEL }}-${{ hashFiles('instruments/accelerometer/virt.config', 'instruments/accelerometer/virt_sensor.c', 'kernel/experiments/handoff/Makefile') }}
+      - name: Build virtual ARM Linux with simplefb
+        if: steps.kernel.outputs.cache-hit != 'true'
+        run: make -f kernel/experiments/handoff/Makefile kernel-image
+      - name: Check kernel and configuration
+        working-directory: _/out/handoff
+        run: sha256sum -c SHA256SUMS
+      - uses: actions/cache/save@v4
+        if: steps.kernel.outputs.cache-hit != 'true'
+        with:
+          path: |
+            _/out/handoff/kernel.config
+            _/out/handoff/zImage
+            _/out/handoff/SHA256SUMS
+          key: ${{ steps.kernel.outputs.cache-primary-key }}
+      - name: Check the early display then launch Linux and each native program
+        run: make -f kernel/experiments/handoff/Makefile chain
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: virtual-ARM-handoff
+          path: |
+            _/out/handoff/kernel.config
+            _/out/handoff/SHA256SUMS
+            _/out/accelerometer/first.elf
+            _/out/accelerometer/*.log
+            _/out/accelerometer/*-linux.ppm
+          if-no-files-found: warn
