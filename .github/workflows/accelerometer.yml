@@ -1,0 +1,116 @@
+name: Accelerometer cold start
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/accelerometer.yml'
+      - 'instruments/accelerometer/**'
+      - 'kernel/experiments/accelerometer/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arm:
+    name: ARM Linux and virtual display
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      KERNEL: 458ce51d0356ee60c93f9f807d9827cf2a41643d
+      ARCH: arm
+      CROSS_COMPILE: arm-linux-gnueabi-
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
+          sudo apt-get install -y --no-install-recommends bc bison flex libssl-dev gcc-arm-linux-gnueabi linux-libc-dev-armel-cross libc6-dev-armel-cross cpio qemu-system-arm
+      - uses: actions/checkout@v4
+        with:
+          repository: Ashtray-Archer/utilities-android-phone-user
+          ref: 3d3422f69166074a89d23e3bfb229cd31e91010e
+          path: _/accelerometer-source
+          persist-credentials: false
+      - name: Build and verify the same renderer on host and ARM
+        run: make -f instruments/accelerometer/Makefile all
+      - uses: actions/cache/restore@v4
+        id: kernel
+        with:
+          path: _/out/virt
+          key: linux-virt-arm-v1-${{ env.KERNEL }}-${{ hashFiles('instruments/accelerometer/virt.config', 'instruments/accelerometer/virt_sensor.c') }}
+      - name: Build Linux 5.15.149 for QEMU virt only
+        if: steps.kernel.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p _/linux _/out/virt
+          curl --fail --location --retry 3 "https://codeload.github.com/gregkh/linux/tar.gz/$KERNEL" | tar -xz -C _/linux --strip-components=1
+          cp instruments/accelerometer/virt_sensor.c _/linux/drivers/char/
+          echo 'obj-y += virt_sensor.o' >> _/linux/drivers/char/Makefile
+          make -s -C _/linux KCONFIG_ALLCONFIG="$PWD/instruments/accelerometer/virt.config" allnoconfig
+          for feature in ARCH_VIRT VFP AEABI BLK_DEV_INITRD BINFMT_ELF SERIAL_AMBA_PL011_CONSOLE DRM_VIRTIO_GPU VIRTIO_MMIO DEVTMPFS; do
+            grep -x "CONFIG_${feature}=y" _/linux/.config || { echo "Missing $feature"; exit 1; }
+          done
+          make -s -C _/linux -j"$(nproc)" zImage
+          cp _/linux/arch/arm/boot/zImage _/linux/.config _/out/virt/
+          sha256sum _/out/virt/zImage
+      - uses: actions/cache/save@v4
+        if: steps.kernel.outputs.cache-hit != 'true'
+        with:
+          path: _/out/virt
+          key: ${{ steps.kernel.outputs.cache-primary-key }}
+      - name: Boot with the recorded input, simulated tilt, and missing sensor
+        run: |
+          cd _/out/accelerometer
+          timeout 90s python3 -u ../../../instruments/accelerometer/boot_test.py ../virt/zImage
+      - name: Save non-flashable instrument and test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: accelerometer-virt-test
+          path: |
+            _/out/accelerometer/accelerometer.cpio.gz
+            _/out/accelerometer/SHA256SUMS
+            _/out/accelerometer/root/init
+            _/out/accelerometer/*.log
+            _/out/accelerometer/virtual-boot.tsv
+            _/out/accelerometer/guest-*.ppm
+          if-no-files-found: error
+
+  donor:
+    name: SharkL3 sensor driver experiment
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    env:
+      DONOR: c4e610cd833c47f08969678fa58f9bfcb57bd3a5
+      ARCH: arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare original stage-0 compiler and isolated donor tree
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
+          sudo apt-get install -y bc bison flex libelf-dev libssl-dev libyaml-dev make pkg-config
+          sh _/sync-miro-stage0-toolchain
+          mkdir -p _/experiment _/out/hub
+          curl --fail --location --retry 3 "https://codeload.github.com/MotorolaMobilityLLC/kernel-sprd/tar.gz/$DONOR" | tar -xz -C _/experiment --strip-components=1
+      - name: Compare schedules and build the experimental ARM driver
+        run: |
+          python3 kernel/experiments/accelerometer/test_slots.py _/experiment/drivers/iio/sprd_hub/shub_core.c
+          git -C _/experiment init -q
+          for change in kernel/patches/miro-stage0/*.patch kernel/experiments/accelerometer/skip-empty-slots.patch; do
+            git -C _/experiment apply --check "$PWD/$change"
+            git -C _/experiment apply "$PWD/$change"
+          done
+          export CROSS_COMPILE="$PWD/_/toolchains/arm-linux-androideabi-4.9/bin/arm-linux-androideabi-"
+          export HOSTLOADLIBES_dtc=-lyaml
+          export KCFLAGS="-Wno-error=format -Wno-error=unused-variable"
+          out="$PWD/_/out/hub"
+          make -s -C _/experiment O="$out" sprd_sharkl3_defconfig
+          (cd _/experiment && scripts/kconfig/merge_config.sh -m -O "$out" "$out/.config" ../../kernel/miro-a1-stage0.config)
+          make -s -C _/experiment O="$out" olddefconfig
+          grep -x 'CONFIG_SPRD_SENSOR_HUB=y' "$out/.config"
+          make -s -C _/experiment O="$out" -j"$(nproc)" drivers/iio/sprd_hub/shub_core.o
+          file "$out/drivers/iio/sprd_hub/shub_core.o"
+          sha256sum "$out/drivers/iio/sprd_hub/shub_core.o"

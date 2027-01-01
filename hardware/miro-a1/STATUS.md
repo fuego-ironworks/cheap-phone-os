@@ -1,6 +1,6 @@
 # MIRO A1 bring-up status
 
-Updated 2026-09-27.
+Board map from 2026-09-27. Accelerometer experiment added 2027-01-01.
 
 This file is a consolidated status index. Detailed evidence and provenance live in the linked hardware/kernel documents. A status such as “source coverage good” means we have credible implementation/documentation donors; it does **not** mean Cheap Phone OS has already booted that subsystem on the physical phone.
 
@@ -34,6 +34,7 @@ The stock phone exposes eMMC, A/B SPL, U-Boot, TrustOS/SML, boot/init_boot/vendo
 | reset topology | partial | reset controls appear in vendor DTS; exact MIRO board-level reset map remains incomplete |
 | USB controller / PHY | partial | SharkL3 vendor source identifies MUSB/USB2 PHY mechanisms; physical MIRO configuration/acceptance still needed |
 | touchscreen | **mostly mapped** | stock vendor config confirms FocalTech FT5x46, I2C bus/interface 3, address 0x38, 720×1280; matching public 1H10 source supplies controller/clock/pad topology; power rail remains unresolved |
+| accelerometer | Silan acc_sc7a20 observed on Android | [A1 measurement](https://github.com/Ashtray-Archer/utilities-android-phone-user/issues/43#issuecomment-5712003611). The [first reference app](../../instruments/accelerometer/README.md) needs a verified pre-Android source, including power, firmware, scale, calibration, orientation and sample time |
 | display / backlight | not yet physically mapped | public 1H10 display examples exist, but actual MIRO panel/wiring has not been established |
 | charger / battery | not yet physically mapped | vendor/reference implementations exist; actual MIRO parts/topology still need receipt |
 | audio | not yet mapped | vendor framework/source exists; actual codec, routes, DSP and calibration remain to identify |

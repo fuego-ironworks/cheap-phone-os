@@ -1,0 +1,68 @@
+Subject: [EXPERIMENT] iio: sprd_hub: skip waits for empty candidate lists
+Base: MotorolaMobilityLLC/kernel-sprd c4e610cd833c47f08969678fa58f9bfcb57bd3a5
+SPDX-License-Identifier: GPL-2.0-only
+
+Retain one post-class delay whenever the candidate loop tried a name.
+Leave the existing in-loop timeout and retry policy intact.
+
+diff --git a/drivers/iio/sprd_hub/shub_core.c b/drivers/iio/sprd_hub/shub_core.c
+--- a/drivers/iio/sprd_hub/shub_core.c
++++ b/drivers/iio/sprd_hub/shub_core.c
+@@ -667,6 +667,7 @@
+ 	int i, size;
+ 	int ret;
+ 	int success = 0;
++	bool attempted = false;
+ 	int opcode_download_count;
+ 	struct file *file;
+ 	loff_t *pos;
+@@ -679,6 +680,7 @@
+ 
+ 		if (strlen(sensor_firms[i]) == 0)
+ 			break;
++		attempted = true;
+ 		dev_info(&sensor->sensor_pdev->dev,
+ 			 "try compatible sensor: %s\n", sensor_firms[i]);
+ 		sprintf(firmware_name, "/mnt/vendor/sensorhub/shub_fw_%s_cali",
+@@ -782,6 +784,9 @@
+ 	}
+ 	if (!success)
+ 		dev_err(&sensor->sensor_pdev->dev, "%s failed\n", __func__);
++	/* Keep the inter-class delay even if every candidate failed. */
++	if (attempted)
++		msleep(200);
+ }
+ 
+ static int shub_download_opcode(struct shub_data *sensor)
+@@ -795,31 +800,24 @@
+ 
+ 	request_send_firmware(sensor, acc_firms,
+ 			      SENSOR_ACCELEROMETER, &acc_cali_info);
+-	msleep(200);
+ 
+ 	request_send_firmware(sensor, gryo_firms,
+ 			      SENSOR_GYROSCOPE, &gyro_cali_info);
+-	msleep(200);
+ 
+ 	request_send_firmware(sensor, mag_firms,
+ 			      SENSOR_GEOMAGNETIC_FIELD, &mag_cali_info);
+-	msleep(200);
+ 
+ 	request_send_firmware(sensor, light_firms,
+ 			      SENSOR_LIGHT, &light_cali_info);
+-	msleep(200);
+ 
+ 	request_send_firmware(sensor, prox_firms,
+ 			      SENSOR_PROXIMITY, &prox_cali_info);
+-	msleep(200);
+ 
+ 	request_send_firmware(sensor, pressure_firms,
+ 			      SENSOR_PRESSURE, &pressure_cali_info);
+-	msleep(200);
+ 
+ 	request_send_firmware(sensor, color_temp_firms,
+ 			      SENSOR_COLOR_TEMP, &color_temp_cali_info);
+-	msleep(200);
+ 
+ 	cali_data_size = 8 * sizeof(unsigned char);
+ 	cali_data_size += acc_cali_info.size;
