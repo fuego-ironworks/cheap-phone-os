@@ -4,21 +4,7 @@
 
 int __real_os_boot_options(char *, unsigned);
 
-static int token(const char *line, const char *key)
-{
-    while (*line) {
-        while (*line == ' ')
-            ++line;
-        unsigned n = 0;
-        while (key[n] && line[n] == key[n])
-            ++n;
-        if (!key[n] && (line[n] == 0 || line[n] == ' '))
-            return 1;
-        while (*line && *line != ' ')
-            ++line;
-    }
-    return 0;
-}
+#include "token.h"
 
 static void settle(unsigned ms)
 {

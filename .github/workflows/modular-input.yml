@@ -25,7 +25,10 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Reject false modular boot evidence
-        run: python3 -B kernel/experiments/modular/test_measure.py
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror kernel/experiments/modular/test_token.c -o _/test-token
+          _/test-token
+          python3 -B kernel/experiments/modular/test_measure.py
       - name: Build dependencies
         run: |
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
