@@ -6,7 +6,7 @@
 #undef _start
 
 static struct frame frames[COUNT];
-static unsigned pixels[1280 * 724], started, flips;
+static unsigned pixels[1280 * 724], started, flips, cold_swipes;
 static struct command last[COUNT];
 static int fail, full;
 static uint64_t clock_ns = MAX_AGE_NS+10;
@@ -22,6 +22,11 @@ int os_send(int fd, struct command message) { if (full) return 0; last[fd] = mes
 uint64_t now_ns(void) { return clock_ns; }
 void mark(const char *key, uint64_t value)
 {
+    if (!strcmp(key, "home_swipe_ns")) {
+        assert(!children[HOME].pid && value == clock_ns);
+        ++cold_swipes;
+        return;
+    }
     assert(value && ((fail && !strcmp(key, "commit_failed")) ||
            (full && !strcmp(key, "send_failed")) || !strcmp(key, "pending_clear_ns")));
 }
@@ -48,7 +53,7 @@ int main(void)
     struct request old = {0, generation, 0};
     full = 1;
     route('U', 0, 0);
-    assert(foreground == CHAT_PAGE);
+    assert(foreground == CHAT_PAGE && cold_swipes == 1);
     full = 0;
     route('U', 0, 0);
     assert(started == 2 && last[CHAT_PAGE].op == '-' && last[HOME].x == CHAT_PAGE);
@@ -81,4 +86,5 @@ int main(void)
     assert(present(HOME, (struct request){0, generation, 0}) == COMMITTED);
     route('T', 0, 0);
     assert(foreground == FILES_PAGE && started == 3 && !children[ACCEL_PAGE].pid);
+    assert(cold_swipes == 1); /* Home already exists on the later attempts. */
 }

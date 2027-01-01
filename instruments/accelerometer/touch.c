@@ -7,9 +7,10 @@
 #include "touch.h"
 
 static int fd = -1, watch = -1;
+static uint64_t retry_ns;
 static struct pointer {
     struct input_absinfo x, y;
-    int axes, button, slot, down, held, moved, start_x, start_y;
+    int direct, axes, button, slot, down, held, moved, start_x, start_y;
 } p;
 
 static int bit(const unsigned char *bits, unsigned code)
@@ -79,6 +80,7 @@ static int probe(const unsigned char *name, unsigned room)
         if (fd >= 0)
             os_close(fd);
         fd = dev;
+        trial.direct = kind == DIRECT;
         p = trial;
     } else {
         os_close(dev);
@@ -86,27 +88,30 @@ static int probe(const unsigned char *name, unsigned room)
     return kind == DIRECT;
 }
 
+static void stop_watch(void)
+{
+    if (watch >= 0)
+        os_close(watch);
+    watch = -1;
+    retry_ns = 0;
+}
+
 static void discover(void)
 {
     /* Subscribe before enumerating, so arrivals during the scan wake poll.
      * Reopening on notification also handles overflow and directory removal.
      * A timeout covers absent watches, unseen changes and transient failures. */
-    static uint64_t retry_ns;
     uint64_t now = now_ns();
     unsigned char buf[1024];
-    if (watch >= 0 && os_read(watch, buf, sizeof buf) != -EAGAIN) {
-        os_close(watch);
-        watch = -1;
-        retry_ns = 0;
-    }
+    if (watch >= 0 && os_read(watch, buf, sizeof buf) != -EAGAIN)
+        stop_watch();
     if (now && now < retry_ns)
         return;
-    retry_ns = now + 10000000u;
     if (watch < 0)
         watch = os_watch_input();
     int dir = (int)os_open("/dev/input", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (dir < 0)
-        return;
+        goto retry;
     /* Linux getdents64, little-endian. Bound work even under device churn. */
     for (unsigned batch = 0; batch < 64; ++batch) {
         long count = os_entries(dir, buf, sizeof buf);
@@ -127,12 +132,14 @@ static void discover(void)
     }
 done:
     os_close(dir);
-    if (fd >= 0) {
-        if (watch >= 0)
-            os_close(watch);
-        watch = -1;
-        retry_ns = 0;
+retry:
+    if (fd >= 0 && p.direct) {
+        stop_watch();
+        return;
     }
+    /* Keep a working tablet while waiting for a late touchscreen. Poll
+     * its events and the directory in parallel, with a slow safety scan. */
+    retry_ns = now + (fd < 0 ? 10000000u : watch < 0 ? 250000000u : 1000000000u);
 }
 
 static int pixel(struct input_absinfo a, int last)
@@ -177,11 +184,11 @@ static int report(unsigned *x, unsigned *y)
 }
 
 int touch_descriptor(void) { return fd; }
-int touch_wait_descriptor(void) { return fd >= 0 ? fd : watch; }
+int touch_watch_descriptor(void) { return watch; }
 
 int touch_next(unsigned *x, unsigned *y)
 {
-    if (fd < 0)
+    if (fd < 0 || !p.direct)
         discover();
     if (fd < 0)
         return 0;
@@ -221,5 +228,6 @@ int touch_next(unsigned *x, unsigned *y)
 disconnect:
     os_close(fd);
     fd = -1;
+    stop_watch();
     return 0;
 }
