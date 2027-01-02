@@ -1,6 +1,7 @@
 """One QEMU machine. Same physical RAMFB address on both sides of Linux entry."""
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -9,9 +10,10 @@ root = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(root / "kernel/experiments/prelinux"), str(root / "instruments/accelerometer")]
 import check_display as early
 import boot_test as guest
+from firmware import describe
 
 
-def layout(args, kernel, program, *, overlap=None, flip=False):
+def layout(args, kernel, program, *, overlap=None, flip=False, conduit=None):
     tree = Path("virt.dtb")
     tree.unlink(missing_ok=True)
     subprocess.run([*args, "-machine", "dumpdtb=virt.dtb"], check=True, timeout=5)
@@ -21,15 +23,17 @@ def layout(args, kernel, program, *, overlap=None, flip=False):
     ramdisk = Path("overlap.cpio" if overlap else "handoff.cpio")
     extra = ""
     if overlap:
-        if overlap not in ("change", "drop", "late"):
+        if overlap not in ("change", "drop", "late", "park"):
             raise ValueError(overlap)
-        # Linux runs on CPU 0. A disabled CPU node can still count toward
-        # NR_CPUS on ARM32, so remove it and its topology references.
-        nodes = subprocess.check_output(["fdtget", "-l", tree, "/cpus"], text=True).split()
-        if "cpu-map" in nodes:
-            subprocess.run(["fdtput", "-r", tree, "/cpus/cpu-map"], check=True)
-        subprocess.run(["fdtput", "-r", tree, "/cpus/cpu@1"], check=True)
-        extra = " test.overlap=" + ("drop" if overlap == "drop" else "change")
+        method, target = describe(tree)
+        if (method, target) != (conduit, 1):
+            raise RuntimeError(f"unexpected virt PSCI configuration: {method} {target:#x}")
+        plan = Path("worker.bin")
+        plan.write_bytes(struct.pack("<4sIII", b"CPC1", method == "smc", target, overlap == "park"))
+        args.extend(["-device", f"loader,file={plan},addr=0x48000000,force-raw=on"])
+        # Keep the real CPU map. Only the boot CPU may enter Linux until
+        # PID 1 takes the display and the early worker powers down.
+        extra = " maxcpus=1 test.overlap=" + ("drop" if overlap == "drop" else "change")
         if overlap in ("late", "drop"):
             extra += " test.late_accelerometer"
     if ramdisk.stat().st_size >= 0x1000000 or not 0 < kernel.stat().st_size < 0x4000000:

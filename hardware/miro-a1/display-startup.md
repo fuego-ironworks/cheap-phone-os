@@ -6,7 +6,7 @@ It establishes neither the code running in each stage nor the elapsed time.
 The [A1 panel and backlight wiring](https://github.com/fuego-ironworks/cheap-phone-os/blob/bde24decfc66a2f027c8912c286cabbe7f396109/hardware/miro-a1/STATUS.md#L34-L38) are unresolved.
 Virtual boot starts after the hardware would have supplied working memory.
 It omits board power sequencing, firmware, eMMC reads, physical panel
-bring-up and scanout. The two public sources below describe related boards.
+bring-up and scanout. The public sources below describe related boards.
 
 ## How a 1H10 bootloader gets pixels on glass
 
@@ -49,6 +49,27 @@ different initialization path. Adding them to the firmware example would
 double-count setup if the panel stayed active. The [720 × 1280 surface](https://github.com/MotorolaMobilityLLC/kernel-sprd/blob/c4e610cd833c47f08969678fa58f9bfcb57bd3a5/arch/arm/boot/dts/sp9863a-1h10_go_32b-overlay.dts#L240-L247)
 can be a [separate logical mode](https://github.com/MotorolaMobilityLLC/kernel-sprd/blob/c4e610cd833c47f08969678fa58f9bfcb57bd3a5/drivers/gpu/drm/sprd/sprd_panel.c#L327-L371)
 over a [1080 × 1920 panel](https://github.com/MotorolaMobilityLLC/kernel-sprd/blob/c4e610cd833c47f08969678fa58f9bfcb57bd3a5/arch/arm/boot/dts/lcd/lcd_nt35532_truly_mipi_fhd.dtsi#L597-L609).
+
+## Who owns the boot image on the 5.15.149 reference board?
+
+The [ARM32 Go overlay](https://github.com/tickernelz/android_kernel_meizu_ums9230/blob/fb003f799f1cbc7e498835f3e67c0757ee558d41/arch/arm/boot/dts/sp9863a-1h10-go_32b-overlay.dts#L339-L369)
+assigns the display controller a reserved logo area of 8,294,400 bytes and
+sets a 720 × 1280 logical surface. At four bytes per pixel and tight pitch
+the area could hold two such surfaces with 921,600 bytes left, or a single
+1080 × 1920 surface. Its size alone establishes neither the active scanout
+nor a safe second buffer. Check address, format, pitch and actual extent
+before using any inherited pixels.
+
+The [DSI driver](https://github.com/tickernelz/android_kernel_meizu_ums9230/blob/fb003f799f1cbc7e498835f3e67c0757ee558d41/drivers/unisoc_platform/sprd_disp/sprd_dsi.c#L818-L835)
+starts with the link marked enabled. Its [enable path](https://github.com/tickernelz/android_kernel_meizu_ums9230/blob/fb003f799f1cbc7e498835f3e67c0757ee558d41/drivers/unisoc_platform/sprd_disp/sprd_dsi.c#L134-L159)
+can skip repeating the panel power sequence. Separately, the display driver
+[records the reserved range](https://github.com/tickernelz/android_kernel_meizu_ums9230/blob/fb003f799f1cbc7e498835f3e67c0757ee558d41/drivers/unisoc_platform/sprd_disp/sprd_dpu.c#L521-L544)
+and can [return its pages to Linux during framebuffer cleanup](https://github.com/tickernelz/android_kernel_meizu_ums9230/blob/fb003f799f1cbc7e498835f3e67c0757ee558d41/drivers/unisoc_platform/sprd_disp/sprd_dpu.c#L57-L118).
+An early instrument must stop writing and the controller must stop fetching
+those pages before reclamation. Keep code, stacks and control data separate.
+A lit panel does not prove that Linux has reserved the underlying memory.
+The [virtual handoff](../../kernel/experiments/handoff/README.md) keeps
+scanout permanently outside the Linux allocator and cannot test that release.
 
 ## First physical measurements
 

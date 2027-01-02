@@ -15,11 +15,12 @@ class RejectedEvidence(unittest.TestCase):
         ("overlap_method", 1), ("overlap_wait_ns", 15), ("overlap_request_ns", 3000),
         ("overlap_ack_ns", 3015), ("overlap_written_ns", 4000),
         ("overlap_active_ns", 4000), ("sample_ns", 2500), ("first_commit_ns", 5000),
+        ("core_off_seen_ns", 6000), ("core_linux_mpidr", 1), ("core_linux_ns", 7000),
     ]
 
-    def check(self, events, images=("a1", "flat", "a1")):
+    def check(self, events, images=("a1", "flat", "a1"), mode="change"):
         serial = "".join(f"accel {name} {value}\r\n" for name, value in events)
-        return validate(serial, "accelerometer", "change", images)
+        return validate(serial, "accelerometer", mode, images)
 
     def test_valid(self):
         self.assertEqual(self.check(self.base)["changes_at_release"], 3)
@@ -37,12 +38,39 @@ class RejectedEvidence(unittest.TestCase):
                             ("overlap_open_changes", 4), ("overlap_blanks", 1),
                             ("overlap_changed_tick", 5), ("overlap_active_ns", 3900), ("overlap_method", 2), ("overlap_ack_ns", 2999),
                             ("overlap_wait_ns", 14), ("sample_ns", 3010),
-                            ("first_commit_ns", 3999), ("overlap_release_tick", 1)]:
+                            ("first_commit_ns", 3999), ("overlap_release_tick", 1),
+                            ("core_off_seen_ns", 3999), ("core_linux_mpidr", 0),
+                            ("core_linux_ns", 6000)]:
             with self.subTest(name=name), self.assertRaises(RuntimeError):
                 self.check([(k, value if k == name else v) for k, v in self.base])
         with self.assertRaises(RuntimeError):
             self.check([(k, v + 100_000_000 if k in ("overlap_written_ns", "overlap_active_ns", "first_commit_ns") else v)
                         for k, v in self.base])
+
+    def test_reclaim(self):
+        with self.assertRaises(RuntimeError):
+            self.check(self.base + [("reclaim_failed", 7001)])
+        with self.assertRaises(RuntimeError):
+            self.check(self.base[:-3] + self.base[-3:][::-1])
+        with self.assertRaises(RuntimeError):
+            self.check(self.base[-3:] + self.base[:-3])
+
+    def test_resample(self):
+        self.assertEqual(self.check([("handoff_resample_ns", 2400)] + self.base)["resampled"], 1)
+        for stamp in (0, 2500, 3000):
+            with self.assertRaises(RuntimeError):
+                self.check([("handoff_resample_ns", stamp)] + self.base)
+
+    def test_parked(self):
+        parked = self.base[:-3] + [("core_still_on_ns", 7000)]
+        result = self.check(parked, mode="park")
+        self.assertEqual((result["core_result"], result["worker_mpidr"]), ("still_powered", ""))
+        with self.assertRaises(RuntimeError):
+            self.check(parked)
+        for invalid in [self.base, self.base[:-3], parked + self.base[-3:],
+                        self.base[:-3] + [("core_still_on_ns", 4000)]]:
+            with self.assertRaises(RuntimeError):
+                self.check(invalid, mode="park")
 
     def test_during_copy(self):
         a, b = b"abcXYZzzzabc", b"ABCxyzZZZabc"

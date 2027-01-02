@@ -5,7 +5,23 @@
 #include "../prelinux/platform.h"
 #include "mailbox.h"
 
-int start_worker(void);
+/* QEMU loader supplies a 16-byte record decoded from the original DTB.
+ * The ELF is identical for both emulated PSCI methods. */
+struct cpu_plan { unsigned magic, smc, target, park; };
+static const volatile struct cpu_plan *const plan = (const volatile struct cpu_plan *)0x48000000;
+enum { PSCI_VERSION = 0x84000000u, CPU_ON = 0x84000003u, AFFINITY_INFO = 0x84000004u };
+unsigned firmware_call(unsigned function, unsigned target, unsigned argument, unsigned smc);
+void worker_entry(void);
+
+static int expected_cpu(unsigned affinity, unsigned smc)
+{
+    unsigned mpidr, cpsr;
+    __asm__ volatile("mrc p15, 0, %0, c0, c0, 5" : "=r"(mpidr));
+    __asm__ volatile("mrs %0, cpsr" : "=r"(cpsr));
+    /* These modes are properties of our two virt machines, not of PSCI. */
+    return (mpidr & 0xffffff) == affinity && (cpsr & 31) == (smc ? 0x1a : 0x13);
+}
+
 void enter_linux(void) __attribute__((noreturn));
 static volatile struct mailbox *const box = (volatile struct mailbox *)MAILBOX_ADDRESS;
 static volatile unsigned *const display = (volatile unsigned *)PIXEL_ADDRESS;
@@ -90,8 +106,12 @@ static enum action sample(struct live *state, unsigned pose)
     return update(state, &reading);
 }
 
-void instrument_worker(void)
+void instrument_worker(unsigned context)
 {
+    if (context != plan->smc || !expected_cpu(plan->target, context)) {
+        box->fault = 5;
+        return;
+    }
     __asm__ volatile("mrc p15, 0, %0, c14, c0, 0" : "=r"(frequency));
     if (!frequency || frequency > 1000000000u) {
         box->fault = 1;
@@ -146,6 +166,11 @@ void instrument_worker(void)
                 box->stopped = FLIP_DONE;
             }
 #endif
+            /* Fault injection after the same successful display handoff.
+             * WFI leaves the CPU powered, unlike a successful CPU_OFF. */
+            if (plan->park && box->request == LINUX_OWNS)
+                for (;;)
+                    __asm__ volatile("wfi");
             return;
         }
         uint64_t now = now_ns();
@@ -183,12 +208,24 @@ void instrument_worker(void)
 /* This processor alone uses the UART and enters Linux. */
 void replay(void)
 {
-    if (start_worker())
+    unsigned smc = plan->smc, target = plan->target;
+    if (plan->magic != 0x31435043 || plan->park > 1 || smc > 1 || !target || target > 0xffffff ||
+        !expected_cpu(0, smc))
         fatal();
+    unsigned version = firmware_call(PSCI_VERSION, 0, 0, smc);
+    if (version < 2 || version > 0x7fffffff ||
+        firmware_call(AFFINITY_INFO, target, 0, smc) != 1 ||
+        firmware_call(CPU_ON, target, (uintptr_t)worker_entry, smc))
+        fatal();
+    unsigned hz;
+    __asm__ volatile("mrc p15, 0, %0, c14, c0, 0" : "=r"(hz));
+    uint64_t start = ticks();
     while (box->ready != INSTRUMENT_READY)
-        if (box->fault)
+        if (box->fault || !hz || ticks() - start >= hz)
             fatal();
     fence();
-    checkpoint("running", 0);
+    if (firmware_call(AFFINITY_INFO, target, 0, smc) != 0)
+        fatal();
+    checkpoint(smc ? "smc running" : "hvc running", 0);
     enter_linux();
 }
