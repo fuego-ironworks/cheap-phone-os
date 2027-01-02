@@ -1,6 +1,7 @@
 # The image and BOTH stacks must survive Linux reclaiming low RAM.
 .PHONY: overlap
 overlap: chain
+	python3 -B "$(handoff)/test_trace.py"
 	$(HOSTCC) $(common) -O2 -DOVERLAP -I"$(src)" "$(handoff)/test_overlap.c" -o "$(out)/test_overlap"
 	"$(out)/test_overlap"
 	sed 's/0x41000000/0x49000000/' "$(early)/virt.ld" > "$(out)/overlap.ld"

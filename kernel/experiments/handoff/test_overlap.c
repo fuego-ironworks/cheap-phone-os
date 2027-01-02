@@ -63,7 +63,7 @@ uint64_t now_ns(void)
         assert(!box->request);
         return response == CLOCK_ERROR ? 0 : 100;
     }
-    assert(box->request == LINUX_REQUEST);
+    assert(box->request == (ticks == 4 ? LINUX_OWNS : LINUX_REQUEST));
     if (ticks == 2) {
         unchanged();
         if (response == SILENT)
@@ -143,6 +143,7 @@ int main(void)
         response = fault;
         assert(screen_open() && !box->request);
         assert(!screen_present() && !reports && !linux_owns);
+        assert(box->request == (response == CLOCK_ERROR ? 0 : LINUX_CANCELLED));
         box->stopped = WRITER_STOPPED;
         assert(!screen_present() && !screen_open());
         unchanged();

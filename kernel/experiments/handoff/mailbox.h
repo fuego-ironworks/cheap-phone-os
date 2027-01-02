@@ -8,6 +8,8 @@
 #define MAILBOX_BYTES 4096u
 #define INSTRUMENT_READY 0x41434331u
 #define LINUX_REQUEST 0x4c4e5851u
+#define LINUX_CANCELLED 0x43414e43u
+#define LINUX_OWNS 0x4f574e53u
 #define WRITER_STOPPED 0x53544f50u
 enum boot_mode { PRE_KERNEL, UPDATE_POSES, DROP_SOURCE };
 
@@ -16,8 +18,8 @@ struct mailbox {
     unsigned mode;        /* Linux initcall authorizes the first pose change */
     unsigned changes;     /* changed poses published after the Linux signal */
     unsigned blanks;      /* expired frames */
-    unsigned request;     /* PID 1 has a complete frame staged */
-    unsigned stopped;     /* CPU 1 will never write to scanout again */
+    unsigned request;     /* PID 1 requests, then accepts or cancels */
+    unsigned stopped;     /* CPU 1 quiescent pending Linux decision */
     unsigned fault;
     unsigned first_tick, kernel_seen_tick, changed_tick, release_tick, hz;
 };

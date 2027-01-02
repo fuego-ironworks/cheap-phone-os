@@ -91,13 +91,20 @@ void instrument_worker(void)
     unsigned mode = PRE_KERNEL, pose = 0;
     uint64_t next_sample = 0, next_change = 0;
     for (;;) {
-        if (box->request == LINUX_REQUEST) {
-            /* This is the last operation on the shared display. No timer,
-             * exit or error path may write another pixel after the ack. */
+        if (box->request) {
+            /* Never race the first Linux copy. Only a permanent refusal by
+             * PID 1 gives this worker permission to erase the last reading. */
             fence();
-            box->release_tick = (unsigned)ticks();
+            if (box->request == LINUX_REQUEST) {
+                box->release_tick = (unsigned)ticks();
+                fence();
+                box->stopped = WRITER_STOPPED;
+                fence();
+                while (box->request == LINUX_REQUEST) { }
+            }
             fence();
-            box->stopped = WRITER_STOPPED;
+            if (box->request == LINUX_CANCELLED)
+                screen_clear_reading();
             return;
         }
         uint64_t now = now_ns();

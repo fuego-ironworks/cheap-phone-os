@@ -167,11 +167,19 @@ int screen_present(void)
     if (failed)
         return 0;
     int granted = linux_owns ?
-        valid_source() && box->request == LINUX_REQUEST && box->stopped == WRITER_STOPPED :
+        valid_source() && box->request == LINUX_OWNS && box->stopped == WRITER_STOPPED :
         acquire(&request, &ack);
     if (!granted) {
         failed = 1;
+        if (!linux_owns && request && box->request == LINUX_REQUEST) {
+            box->request = LINUX_CANCELLED;
+            barrier();
+        }
         return 0;
+    }
+    if (!linux_owns) {
+        box->request = LINUX_OWNS;
+        barrier();
     }
 #endif
     /* PID 1 has a complete staged image and has checked generation and age.

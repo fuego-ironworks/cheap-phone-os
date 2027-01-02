@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 
+from transitions import classify
 from chain import early, guest, layout, machine
 
 
@@ -18,6 +19,8 @@ def validate(serial, program, mode, images):
               "display_open_ns", "overlap_request_ns", "overlap_ack_ns", "overlap_written_ns", commit]
     if [name for name, _ in events if name in stages] != stages:
         raise RuntimeError(f"missing, duplicate or reordered handoff stage: {events}")
+    if program == "accelerometer" and sum(k == "sample_ns" for k, _ in events) != 1:
+        raise RuntimeError("missing or duplicate Linux sample")
     for name in values:
         if name.startswith("overlap_") and sum(k == name for k, _ in events) != 1:
             raise RuntimeError(f"duplicate marker: {name}")
@@ -81,7 +84,7 @@ def run(kernel, program, mode):
     views = {Path(name + ".ppm").read_bytes(): name
              for name in {"a1", "flat", "tilted", "expired", expected}}
     images = []
-    unmatched = 0
+    mixed = []
     print("Concurrent ARM handoff", label)
     with log.open("wb", buffering=0) as output, subprocess.Popen(
             args, stdin=subprocess.PIPE, stdout=output) as vm:
@@ -119,7 +122,11 @@ def run(kernel, program, mode):
                         committed = commit in dict(guest.events(serial))
                         view = observe()
                         if view is None:
-                            unmatched += 1
+                            if len(mixed) >= 32:
+                                raise RuntimeError("excessive partial captures")
+                            path = Path(f"{label}-partial-{len(mixed)}.ppm")
+                            capture.replace(path)
+                            mixed.append(path)
                         if committed and view == expected:
                             break
                         time.sleep(.004)
@@ -134,10 +141,13 @@ def run(kernel, program, mode):
             except subprocess.TimeoutExpired:
                 vm.kill()
             endpoint.unlink(missing_ok=True)
-            print("Observed", images, "unmatched captures", unmatched)
+            print("Observed", images, "partial captures", len(mixed))
             print(log.read_text(errors="replace")[-2600:])
     result = validate(guest.log(log), program, mode, images)
-    result["unmatched_captures"] = unmatched
+    references = {name: data for data, name in views.items()}
+    runs = [classify(path, references, mode, expected) for path in mixed]
+    result["mixed_captures"] = len(runs)
+    result["most_runs"] = max(runs, default=0)
     print("PASS", result)
     return result
 
