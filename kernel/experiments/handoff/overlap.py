@@ -24,11 +24,18 @@ def validate(serial, program, mode, images, flip=False):
     for name in values:
         if name.startswith("overlap_") and sum(k == name for k, _ in events) != 1:
             raise RuntimeError(f"duplicate marker: {name}")
-    core = ["core_off_seen_ns", "core_linux_mpidr", "core_linux_ns"]
+    parked = mode == "park"
+    core = (["core_still_on_ns"] if parked else
+            ["core_off_seen_ns", "core_linux_mpidr", "core_linux_ns"])
     if ([key for key, _ in events if key.startswith("core_") or key == "overlap_active_ns"]
-            != ["overlap_active_ns", *core] or
-            "reclaim_failed" in values or values["core_linux_mpidr"] != 1 or
-            not values["overlap_active_ns"] <= values["core_off_seen_ns"] < values["core_linux_ns"]):
+            != ["overlap_active_ns", *core] or "reclaim_failed" in values):
+        raise RuntimeError("unexpected core handoff evidence")
+    active = values["overlap_active_ns"]
+    if parked:
+        if values["core_still_on_ns"] <= active:
+            raise RuntimeError("expected CPU to stay powered after takeover")
+    elif (values["core_linux_mpidr"] != 1 or
+          not active <= values["core_off_seen_ns"] < values["core_linux_ns"]):
         raise RuntimeError("missing power-down or Linux execution on the instrument core")
     if values["overlap_method"] != (2 if flip else 1):
         raise RuntimeError("wrong display method")
@@ -50,6 +57,8 @@ def validate(serial, program, mode, images, flip=False):
         if not (values["pid1_ns"] < values["sample_ns"] <= values["overlap_request_ns"]
                 and values["overlap_active_ns"] - values["sample_ns"] < 100_000_000):
             raise RuntimeError("Linux did not replace the inherited image with a fresh sample")
+        if any(k == "handoff_resample_ns" and not 0 < t < values["sample_ns"] for k, t in events):
+            raise RuntimeError("retried without a newer reading")
         if mode in ("late", "drop"):
             guest.check_late_sensor(serial)
 
@@ -78,9 +87,12 @@ def validate(serial, program, mode, images, flip=False):
                 request_to_ack_us=wait//1000,
                 ack_to_written_us=(values["overlap_written_ns"]-values["overlap_ack_ns"])//1000,
                 written_to_active_us=(values["overlap_active_ns"]-values["overlap_written_ns"])//1000,
-                worker_mpidr=values["core_linux_mpidr"],
-                active_to_off_check_us=(values["core_off_seen_ns"]-values["overlap_active_ns"])//1000,
-                off_check_to_linux_cpu_us=(values["core_linux_ns"]-values["core_off_seen_ns"])//1000,
+                resampled=sum(k == "handoff_resample_ns" for k, _ in events),
+                linux_sample_age_us=(active-values["sample_ns"])//1000 if program == "accelerometer" else "",
+                core_result="still_powered" if parked else "reclaimed",
+                worker_mpidr=values.get("core_linux_mpidr", ""),
+                active_to_off_check_us="" if parked else (values["core_off_seen_ns"]-active)//1000,
+                off_check_to_linux_cpu_us="" if parked else (values["core_linux_ns"]-values["core_off_seen_ns"])//1000,
                 views=" ".join(images))
 
 
@@ -146,7 +158,8 @@ def run(kernel, program, mode, flip, conduit):
                         events = dict(guest.events(serial))
                         if "reclaim_failed" in events:
                             raise RuntimeError("CPU return failed")
-                        committed = commit in events and "core_linux_ns" in events
+                        finished = "core_linux_ns" in events or "core_still_on_ns" in events
+                        committed = commit in events and finished
                         view = observe()
                         if view is None:
                             if len(mixed) >= 32:
@@ -191,8 +204,10 @@ if __name__ == "__main__":
     with Path("overlap.tsv").open("w") as output:
         writer = None
         trials = [(p, m, c) for p, m in scenarios for c in ("hvc", "smc")]
+        trials.extend([("accelerometer", "park", c) for c in ("hvc", "smc")])
         for index, (program, mode, conduit) in enumerate(trials):
-            for flip in ((False, True) if (index + index // 2) % 2 == 0 else (True, False)):
+            order = (False, True) if (index + index // 2) % 2 == 0 else (True, False)
+            for flip in ((True,) if mode == "park" else order):
                 row = run(image, program, mode, flip, conduit)
                 if writer is None:
                     writer = csv.DictWriter(output, row, delimiter="\t", lineterminator="\n")

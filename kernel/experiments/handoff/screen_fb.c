@@ -11,6 +11,7 @@ static volatile unsigned *scanout;
 
 #ifdef OVERLAP
 #include "mailbox.h"
+#include "live.h"
 _Static_assert(VIDEO_BYTES == bytes && VIDEO_BYTES % 4096 == 0, "scanout layout");
 enum { map_bytes = VIDEO_BYTES + MAILBOX_BYTES, timeout_ns = 50000000 };
 static volatile struct mailbox *box;
@@ -32,6 +33,22 @@ static int valid_source(void)
         return 0;
     barrier();
     return box->mode == boot_mode && box->method == method && box->hz && !box->fault;
+}
+
+/* Once we release the other writer we cannot ask it for another pose.
+ * Before that point, reserve one handshake timeout for transfer. A late
+ * candidate is superseded while the worker still owns the display. */
+static int time_for_transfer(uint64_t sample_ns, uint64_t now)
+{
+    return sample_ns && sample_ns <= now && now - sample_ns < MAX_AGE_NS - timeout_ns;
+}
+
+int screen_can_handoff(uint64_t sample_ns)
+{
+    if (linux_owns || time_for_transfer(sample_ns, now_ns()))
+        return 1;
+    mark("handoff_resample_ns", sample_ns);
+    return 0;
 }
 
 /* The first Linux image is staged before we ask the other CPU to stop.

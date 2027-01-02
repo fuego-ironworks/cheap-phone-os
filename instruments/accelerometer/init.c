@@ -191,6 +191,11 @@ static int expired(uint64_t sample)
     return sample > now || now - sample >= MAX_AGE_NS;
 }
 
+#ifdef OVERLAP
+/* Only the two-core handoff has to ask another writer to stop. */
+int screen_can_handoff(uint64_t sample_ns);
+#endif
+
 static int present(unsigned target, struct request request)
 {
     if (target != foreground || request.generation != generation)
@@ -218,6 +223,10 @@ static int present(unsigned target, struct request request)
      * a fresh sample over its deadline. Only a KMS success rotates slots. */
     if (request.sample_ns && expired(request.sample_ns))
         return SUPERSEDED;
+#ifdef OVERLAP
+    if (pose && !screen_can_handoff(request.sample_ns))
+        return SUPERSEDED;
+#endif
     if (screen_present()) {
         if (!pose)
             seeded = 0;

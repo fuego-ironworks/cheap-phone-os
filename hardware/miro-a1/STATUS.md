@@ -20,7 +20,7 @@ The stock phone exposes eMMC, A/B SPL, U-Boot, TrustOS/SML, boot/init_boot/vendo
 
 | Area | Status | Evidence / next gap |
 | --- | --- | --- |
-| CPU architecture | source coverage very good | SC9863A Cortex-A55/ARMv8 descriptions located; exact public MIRO-family BSP selects an ARM32 kernel target. Upstream 5.15 SC9863A board support is ARM64, so first compilation uses the public ARM32 SharkL3 vendor donor while 5.15 remains the forward-port reference |
+| CPU architecture | source coverage very good | SC9863A Cortex-A55/ARMv8 descriptions located; exact public MIRO-family BSP selects an ARM32 kernel target. Upstream 5.15 SC9863A support is ARM64. The existing stage-0 build uses the 4.14 ARM32 donor. A separate [ARM32 5.15.149 reference](../../kernel/experiments/handoff/README.md#how-the-firmware-starts-the-second-cpu) describes the same board family |
 | interrupt architecture | source coverage good | ARM GIC + SC9863A/SharkL3 DTS support located |
 | UART | source coverage very good | Spreadtrum UART driver and SC9863A/SharkL3 nodes located |
 | I2C controller | source coverage good | Spreadtrum/SharkL3 I2C implementation and bus nodes located |
@@ -34,8 +34,8 @@ The stock phone exposes eMMC, A/B SPL, U-Boot, TrustOS/SML, boot/init_boot/vendo
 | reset topology | partial | reset controls appear in vendor DTS; exact MIRO board-level reset map remains incomplete |
 | USB controller / PHY | partial | SharkL3 vendor source identifies MUSB/USB2 PHY mechanisms; physical MIRO configuration/acceptance still needed |
 | touchscreen | **mostly mapped** | stock vendor config confirms FocalTech FT5x46, I2C bus/interface 3, address 0x38, 720×1280; matching public 1H10 source supplies controller/clock/pad topology; power rail remains unresolved |
-| accelerometer | Silan acc_sc7a20 observed on Android | [A1 measurement](https://github.com/Ashtray-Archer/utilities-android-phone-user/issues/43#issuecomment-5712003611). The [first reference app](../../instruments/accelerometer/README.md) needs a verified pre-Android source, including power, firmware, scale, calibration, orientation and sample time |
-| display / backlight | not yet physically mapped | public 1H10 display examples exist, but actual MIRO panel/wiring has not been established |
+| accelerometer | Silan acc_sc7a20 observed on Android | [A1 measurement](https://github.com/Ashtray-Archer/utilities-android-phone-user/issues/43#issuecomment-5712003611). The [sensor path comparison](early-sensor.md) includes an ARM32 5.15.149 reference. The [first reference app](../../instruments/accelerometer/README.md) needs a verified pre-Android source, including power, firmware, scale, calibration, orientation and sample time |
+| display / backlight | not yet physically mapped | [1H10 display examples](display-startup.md) include boot logo memory ownership. Actual MIRO panel and wiring remain unconfirmed |
 | charger / battery | not yet physically mapped | vendor/reference implementations exist; actual MIRO parts/topology still need receipt |
 | audio | not yet mapped | vendor framework/source exists; actual codec, routes, DSP and calibration remain to identify |
 | Wi-Fi / Bluetooth | not yet mapped | firmware/driver family still needs exact MIRO identification |

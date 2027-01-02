@@ -143,6 +143,10 @@ static void reset(void)
 
 int main(void)
 {
+    assert(!time_for_transfer(0, 0) && !time_for_transfer(2, 1));
+    assert(time_for_transfer(1, MAX_AGE_NS - timeout_ns));
+    assert(!time_for_transfer(1, 1 + MAX_AGE_NS - timeout_ns));
+    assert(!time_for_transfer(1, UINT64_MAX));
     reset();
     fixed.smem_len = VIDEO_BYTES;
     assert(!screen_open() && !maps);

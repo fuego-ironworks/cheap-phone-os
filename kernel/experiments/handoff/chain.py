@@ -23,13 +23,13 @@ def layout(args, kernel, program, *, overlap=None, flip=False, conduit=None):
     ramdisk = Path("overlap.cpio" if overlap else "handoff.cpio")
     extra = ""
     if overlap:
-        if overlap not in ("change", "drop", "late"):
+        if overlap not in ("change", "drop", "late", "park"):
             raise ValueError(overlap)
         method, target = describe(tree)
         if (method, target) != (conduit, 1):
             raise RuntimeError(f"unexpected virt PSCI configuration: {method} {target:#x}")
         plan = Path("worker.bin")
-        plan.write_bytes(struct.pack("<4sII", b"CPC1", method == "smc", target))
+        plan.write_bytes(struct.pack("<4sIII", b"CPC1", method == "smc", target, overlap == "park"))
         args.extend(["-device", f"loader,file={plan},addr=0x48000000,force-raw=on"])
         # Keep the real CPU map. Only the boot CPU may enter Linux until
         # PID 1 takes the display and the early worker powers down.
