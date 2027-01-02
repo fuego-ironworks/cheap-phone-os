@@ -82,6 +82,13 @@ expected pixels. The three choices were Accelerometer, FastChat and
 Material Files. There is a deliberate blank interval while Linux starts.
 A single-buffer copy can tear. No uninterrupted physical output is claimed.
 
+The [concurrent experiment](handoff/README.md#does-the-instrument-keep-changing-while-linux-boots)
+keeps the early renderer on a separate virtual ARM core. Linux signals a
+pose change and counts completed frames before starting userspace. PID 1
+waits until it has a replacement frame before requesting ownership.
+The late-sensor and dropout tests distinguish a changing reading from
+a frozen picture. The single scanout can still tear.
+
 The [host checks](../../.github/workflows/boot-receipts.yml) exercise
 malformed framebuffer descriptions, publication, donor config changes
 and timing reconstruction separately from the virtual ARM runs.

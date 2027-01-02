@@ -11,14 +11,27 @@ import check_display as early
 import boot_test as guest
 
 
-def layout(args, kernel, program):
+def layout(args, kernel, program, *, overlap=None, flip=False):
     tree = Path("virt.dtb")
     tree.unlink(missing_ok=True)
     subprocess.run([*args, "-machine", "dumpdtb=virt.dtb"], check=True, timeout=5)
     # QEMU may pad dumpdtb to 1 MiB or more. Bound the edited tree
     # against the actual 16 MiB gap above its load address.
     print("QEMU padded DTB bytes", tree.stat().st_size)
-    ramdisk = Path("handoff.cpio")
+    ramdisk = Path("overlap.cpio" if overlap else "handoff.cpio")
+    extra = ""
+    if overlap:
+        if overlap not in ("change", "drop", "late"):
+            raise ValueError(overlap)
+        # Linux runs on CPU 0. A disabled CPU node can still count toward
+        # NR_CPUS on ARM32, so remove it and its topology references.
+        nodes = subprocess.check_output(["fdtget", "-l", tree, "/cpus"], text=True).split()
+        if "cpu-map" in nodes:
+            subprocess.run(["fdtput", "-r", tree, "/cpus/cpu-map"], check=True)
+        subprocess.run(["fdtput", "-r", tree, "/cpus/cpu@1"], check=True)
+        extra = " test.overlap=" + ("drop" if overlap == "drop" else "change")
+        if overlap in ("late", "drop"):
+            extra += " test.late_accelerometer"
     if ramdisk.stat().st_size >= 0x1000000 or not 0 < kernel.stat().st_size < 0x4000000:
         raise RuntimeError("payload exceeds its assigned region")
 
@@ -29,13 +42,13 @@ def layout(args, kernel, program):
     # The sole display is at +224 MiB. No framebuffer console or second GPU.
     put("/memory@40000000", "reg", "x", 0, "40000000", 0, "8000000")
     put("/chosen", "bootargs", "s", "console=ttyAMA0 rdinit=/init panic=1 earlycon=pl011,0x09000000 loglevel=7 "
-        f"cheap.first={program} cheap.files=vda")
+        f"cheap.first={program} cheap.files=vda{extra}")
     put("/chosen", "linux,initrd-start", "x", "46000000")
     put("/chosen", "linux,initrd-end", "x", f"{0x46000000+ramdisk.stat().st_size:x}")
     node = "/framebuffer@4e000000"
     subprocess.run(["fdtput", "-c", tree, node], check=True)
     put(node, "compatible", "s", "simple-framebuffer")
-    put(node, "reg", "x", 0, "4e000000", 0, f"{720*1280*4:x}")
+    put(node, "reg", "x", 0, "4e000000", 0, f"{720*1280*4 + (4096 if overlap else 0):x}")
     for name, value in (("width", 720), ("height", 1280), ("stride", 2880)):
         put(node, name, "u", value)
     put(node, "format", "s", "x8r8g8b8")
@@ -43,18 +56,23 @@ def layout(args, kernel, program):
         raise RuntimeError(f"device tree exceeds Linux RAM: {tree.stat().st_size}")
     for address, payload in (("42000000", kernel), ("46000000", ramdisk), ("47000000", tree)):
         args.extend(["-device", f"loader,file={payload},addr=0x{address},force-raw=on"])
-    args.extend(["-device", "loader,file=first.elf,cpu-num=0"])
+    elf = "flip.elf" if flip else "overlap.elf" if overlap else "first.elf"
+    args.extend(["-device", f"loader,file={elf},cpu-num=0"])
 
 
-def boot(kernel, program):
-    endpoint = Path("monitor.sock")
-    endpoint.unlink(missing_ok=True)
-    args = ["qemu-system-arm", "-machine", "virt", "-cpu", "cortex-a15",
+def machine():
+    return ["qemu-system-arm", "-machine", "virt", "-cpu", "cortex-a15",
             "-m", "256M", "-nodefaults", "-display", "none", "-nic", "none",
             "-no-reboot", "-device", "ramfb", "-global", "virtio-mmio.force-legacy=false",
             "-device", "virtio-tablet-device",
             "-drive", "if=none,id=public,file=public.img,format=raw,readonly=on",
             "-device", "virtio-blk-device,drive=public"]
+
+
+def boot(kernel, program):
+    endpoint = Path("monitor.sock")
+    endpoint.unlink(missing_ok=True)
+    args = machine()
     layout(args, kernel, program)
     args.extend(["-serial", "stdio", "-qmp", f"unix:{endpoint},server=on,wait=off"])
     print("ARM bare metal first, then Linux", program)

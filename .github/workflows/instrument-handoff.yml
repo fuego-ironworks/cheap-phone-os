@@ -42,7 +42,7 @@ jobs:
             _/out/handoff/kernel.config
             _/out/handoff/zImage
             _/out/handoff/SHA256SUMS
-          key: handoff-arm-v1-${{ env.KERNEL }}-${{ hashFiles('instruments/accelerometer/virt.config', 'instruments/accelerometer/virt_sensor.c', 'kernel/experiments/handoff/Makefile') }}
+          key: handoff-arm-v1-${{ env.KERNEL }}-${{ hashFiles('instruments/accelerometer/virt.config', 'instruments/accelerometer/virt_sensor.c', 'kernel/experiments/handoff/Makefile', 'kernel/experiments/handoff/boot_marker.c', 'kernel/experiments/handoff/mailbox.h') }}
       - name: Build virtual ARM Linux with simplefb
         if: steps.kernel.outputs.cache-hit != 'true'
         run: make -f kernel/experiments/handoff/Makefile kernel-image
@@ -58,7 +58,7 @@ jobs:
             _/out/handoff/SHA256SUMS
           key: ${{ steps.kernel.outputs.cache-primary-key }}
       - name: Check the early display then launch Linux and each native program
-        run: make -f kernel/experiments/handoff/Makefile chain
+        run: make -f kernel/experiments/handoff/Makefile -f kernel/experiments/handoff/overlap.mk overlap
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -67,6 +67,10 @@ jobs:
             _/out/handoff/kernel.config
             _/out/handoff/SHA256SUMS
             _/out/accelerometer/first.elf
+            _/out/accelerometer/overlap.elf
+            _/out/accelerometer/flip.elf
+            _/out/accelerometer/overlap.tsv
+            _/out/accelerometer/overlap-*.ppm
             _/out/accelerometer/*.log
             _/out/accelerometer/*-linux.ppm
           if-no-files-found: warn
