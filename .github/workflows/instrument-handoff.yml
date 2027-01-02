@@ -68,6 +68,7 @@ jobs:
             _/out/handoff/SHA256SUMS
             _/out/accelerometer/first.elf
             _/out/accelerometer/overlap.elf
+            _/out/accelerometer/flip.elf
             _/out/accelerometer/overlap.tsv
             _/out/accelerometer/overlap-*.ppm
             _/out/accelerometer/*.log

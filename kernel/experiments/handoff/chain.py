@@ -11,7 +11,7 @@ import check_display as early
 import boot_test as guest
 
 
-def layout(args, kernel, program, *, overlap=None):
+def layout(args, kernel, program, *, overlap=None, flip=False):
     tree = Path("virt.dtb")
     tree.unlink(missing_ok=True)
     subprocess.run([*args, "-machine", "dumpdtb=virt.dtb"], check=True, timeout=5)
@@ -56,7 +56,7 @@ def layout(args, kernel, program, *, overlap=None):
         raise RuntimeError(f"device tree exceeds Linux RAM: {tree.stat().st_size}")
     for address, payload in (("42000000", kernel), ("46000000", ramdisk), ("47000000", tree)):
         args.extend(["-device", f"loader,file={payload},addr=0x{address},force-raw=on"])
-    elf = "overlap.elf" if overlap else "first.elf"
+    elf = "flip.elf" if flip else "overlap.elf" if overlap else "first.elf"
     args.extend(["-device", f"loader,file={elf},cpu-num=0"])
 
 

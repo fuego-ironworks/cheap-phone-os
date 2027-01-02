@@ -1,5 +1,5 @@
-/* Linux PID 1 only, QEMU virt handoff experiment. The single inherited
- * scanout is already active. Keep rejected frames out of it entirely. */
+/* Linux PID 1 only, QEMU virt handoff experiment. The Linux surface is
+ * either active on entry or published by CPU 1 after the first copy. */
 #include <linux/fb.h>
 #include "screen.h"
 #include "sys.h"
@@ -14,7 +14,7 @@ static volatile unsigned *scanout;
 _Static_assert(VIDEO_BYTES == bytes && VIDEO_BYTES % 4096 == 0, "scanout layout");
 enum { map_bytes = VIDEO_BYTES + MAILBOX_BYTES, timeout_ns = 50000000 };
 static volatile struct mailbox *box;
-static unsigned boot_mode, open_changes, open_blanks;
+static unsigned boot_mode, method, open_changes, open_blanks;
 static int linux_owns, failed;
 
 static void barrier(void)
@@ -31,7 +31,7 @@ static int valid_source(void)
     if (box->ready != INSTRUMENT_READY)
         return 0;
     barrier();
-    return box->mode == boot_mode && box->hz && !box->fault;
+    return box->mode == boot_mode && box->method == method && box->hz && !box->fault;
 }
 
 /* The first Linux image is staged before we ask the other CPU to stop.
@@ -61,7 +61,35 @@ static int acquire(uint64_t *request, uint64_t *ack)
     return 0;
 }
 
-static void report_takeover(uint64_t request, uint64_t ack, uint64_t written)
+/* CPU 1 exposes the Linux surface only once the entire image is in RAM.
+ * After LINUX_OWNS, a missing reply cannot safely revoke the switch. */
+static int activate(uint64_t written, uint64_t *active)
+{
+    if (!valid_source() || box->stopped != WRITER_STOPPED ||
+        box->request != LINUX_REQUEST || !written) {
+        if (box->request == LINUX_REQUEST) {
+            box->request = LINUX_CANCELLED;
+            barrier();
+        }
+        return 0;
+    }
+    barrier();
+    box->request = LINUX_OWNS;
+    barrier();
+    for (unsigned polls = 0; polls < (1u << 20); ++polls) {
+        unsigned stopped = box->stopped;
+        *active = now_ns();
+        if (*active - written >= timeout_ns || box->fault)
+            return 0;
+        if (stopped != WRITER_STOPPED) {
+            barrier();
+            return stopped == FLIP_DONE && box->request == LINUX_OWNS && valid_source();
+        }
+    }
+    return 0;
+}
+
+static void report_takeover(uint64_t request, uint64_t ack, uint64_t written, uint64_t active)
 {
     mark("overlap_open_changes", open_changes);
     mark("overlap_open_blanks", open_blanks);
@@ -76,6 +104,8 @@ static void report_takeover(uint64_t request, uint64_t ack, uint64_t written)
     mark("overlap_request_ns", request);
     mark("overlap_ack_ns", ack);
     mark("overlap_written_ns", written);
+    mark("overlap_method", method);
+    mark("overlap_active_ns", active);
 }
 #else
 enum { map_bytes = bytes };
@@ -132,7 +162,9 @@ int screen_open(void)
 #ifdef OVERLAP
     box = (volatile struct mailbox *)((unsigned char *)mapping + VIDEO_BYTES);
     boot_mode = box->mode;
+    method = box->method;
     if ((boot_mode != UPDATE_POSES && boot_mode != DROP_SOURCE) ||
+        (method != STATIC_SCANOUT && method != FLIP_SCANOUT) ||
         !valid_source() || box->request || box->stopped) {
         os_unmap(mapping, map_bytes);
         box = 0;
@@ -166,8 +198,9 @@ int screen_present(void)
     uint64_t request = 0, ack = 0;
     if (failed)
         return 0;
+    unsigned final_state = method == FLIP_SCANOUT ? FLIP_DONE : WRITER_STOPPED;
     int granted = linux_owns ?
-        valid_source() && box->request == LINUX_OWNS && box->stopped == WRITER_STOPPED :
+        valid_source() && box->request == LINUX_OWNS && box->stopped == final_state :
         acquire(&request, &ack);
     if (!granted) {
         failed = 1;
@@ -177,7 +210,7 @@ int screen_present(void)
         }
         return 0;
     }
-    if (!linux_owns) {
+    if (!linux_owns && method == STATIC_SCANOUT) {
         box->request = LINUX_OWNS;
         barrier();
     }
@@ -191,8 +224,13 @@ int screen_present(void)
 #endif
 #ifdef OVERLAP
     if (!linux_owns) {
+        uint64_t written = now_ns(), active = written;
+        if (method == FLIP_SCANOUT && !activate(written, &active)) {
+            failed = 1;
+            return 0;
+        }
         linux_owns = 1;
-        report_takeover(request, ack, now_ns());
+        report_takeover(request, ack, written, active);
     }
 #endif
     return 1;

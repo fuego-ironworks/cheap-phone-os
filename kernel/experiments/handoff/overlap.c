@@ -9,7 +9,13 @@ int start_worker(void);
 void enter_linux(void) __attribute__((noreturn));
 static volatile struct mailbox *const box = (volatile struct mailbox *)MAILBOX_ADDRESS;
 static volatile unsigned *const display = (volatile unsigned *)PIXEL_ADDRESS;
-static unsigned surface[VIDEO_BYTES / 4];
+#ifdef REPOINT
+enum { method = FLIP_SCANOUT, slots = 2 };
+#else
+enum { method = STATIC_SCANOUT, slots = 1 };
+#endif
+static unsigned surface[slots][VIDEO_BYTES / 4] __attribute__((aligned(4096)));
+static unsigned back;
 static unsigned frequency;
 
 static void fence(void) { __asm__ volatile("dsb sy" ::: "memory"); }
@@ -29,7 +35,7 @@ uint64_t now_ns(void)
 
 struct surface screen_back(void)
 {
-    return (struct surface){surface, 720};
+    return (struct surface){surface[back], 720};
 }
 
 int screen_submit(uint64_t timestamp)
@@ -37,8 +43,14 @@ int screen_submit(uint64_t timestamp)
     uint64_t now = now_ns();
     if (!timestamp || timestamp > now || now - timestamp >= MAX_AGE_NS)
         return -1;
+#ifdef REPOINT
+    if (!publish(surface[back]))
+        return 0;
+    back ^= 1;
+#else
     for (unsigned i = 0; i < VIDEO_BYTES / 4; ++i)
-        display[i] = surface[i];
+        display[i] = surface[back][i];
+#endif
     fence();
     if (now_ns() - timestamp >= MAX_AGE_NS) {
         screen_clear_reading();
@@ -49,8 +61,16 @@ int screen_submit(uint64_t timestamp)
 
 int screen_clear_reading(void)
 {
+#ifdef REPOINT
+    for (unsigned i = 0; i < VIDEO_BYTES / 4; ++i)
+        surface[back][i] = 0xff181818;
+    if (!publish(surface[back]))
+        return 0;
+    back ^= 1;
+#else
     for (unsigned i = 0; i < VIDEO_BYTES / 4; ++i)
         display[i] = 0xff181818;
+#endif
     fence();
     ++box->blanks;
     return 1;
@@ -78,13 +98,19 @@ void instrument_worker(void)
         return;
     }
     struct live state = {0};
-    if (sample(&state, 0) != PRESENTED || !publish((unsigned *)display)) {
+    if (sample(&state, 0) != PRESENTED) {
         box->fault = 2;
         return;
     }
+#ifndef REPOINT
+    if (!publish((unsigned *)display)) {
+        box->fault = 2;
+        return;
+    }
+#endif
     box->first_tick = (unsigned)ticks();
     box->hz = frequency;
-    box->method = STATIC_SCANOUT;
+    box->method = method;
     fence();
     box->ready = INSTRUMENT_READY;
     fence();
@@ -104,8 +130,22 @@ void instrument_worker(void)
                 while (box->request == LINUX_REQUEST) { }
             }
             fence();
-            if (box->request == LINUX_CANCELLED)
+            if (box->request == LINUX_CANCELLED) {
                 screen_clear_reading();
+            }
+#ifdef REPOINT
+            /* PID 1 finished filling its own invisible framebuffer before
+             * granting this final address switch. No worker writes to it. */
+            else if (box->request == LINUX_OWNS) {
+                if (!publish((unsigned *)display)) {
+                    screen_clear_reading();
+                    box->fault = 4;
+                    return;
+                }
+                fence();
+                box->stopped = FLIP_DONE;
+            }
+#endif
             return;
         }
         uint64_t now = now_ns();

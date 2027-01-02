@@ -11,7 +11,8 @@ static struct {
 _Static_assert(sizeof memory == map_bytes, "one trailing control page");
 static struct fb_fix_screeninfo fixed;
 static unsigned maps, closes, unmaps, reports, ticks;
-enum reply { NORMAL, SILENT, LATE, CORRUPT, FAULT, CLOCK_ERROR };
+enum reply { NORMAL, SILENT, LATE, CORRUPT, FAULT, CLOCK_ERROR,
+             FLIP_CHANGED, FLIP_SILENT, FLIP_LATE, FLIP_CORRUPT, FLIP_FAULT };
 static enum reply response;
 
 long os_open(const char *name, int flags)
@@ -63,7 +64,8 @@ uint64_t now_ns(void)
         assert(!box->request);
         return response == CLOCK_ERROR ? 0 : 100;
     }
-    assert(box->request == (ticks == 4 ? LINUX_OWNS : LINUX_REQUEST));
+    unsigned accept_tick = method == STATIC_SCANOUT ? 4 : 5;
+    assert(box->request == (ticks >= accept_tick ? LINUX_OWNS : LINUX_REQUEST));
     if (ticks == 2) {
         unchanged();
         if (response == SILENT)
@@ -75,6 +77,21 @@ uint64_t now_ns(void)
     }
     if (ticks == 3 && response == LATE)
         return 100 + timeout_ns;
+    if (ticks == 4) {
+        assert(!memcmp(memory.pixels, staging, bytes));
+        if (response == FLIP_CHANGED)
+            box->method = STATIC_SCANOUT;
+    }
+    if (ticks == 5) {
+        assert(method == FLIP_SCANOUT && box->stopped == WRITER_STOPPED);
+        assert(!reports && !memcmp(memory.pixels, staging, bytes));
+        if (response == FLIP_SILENT)
+            return 103 + timeout_ns;
+        box->fault = response == FLIP_FAULT;
+        box->stopped = response == FLIP_CORRUPT ? 0 : FLIP_DONE;
+    }
+    if (ticks == 6 && response == FLIP_LATE)
+        return 103 + timeout_ns;
     return 99 + ticks;
 }
 
@@ -86,7 +103,8 @@ void mark(const char *name, uint64_t value)
         {"overlap_first_tick", 10}, {"overlap_kernel_seen_tick", 20},
         {"overlap_changed_tick", 30}, {"overlap_release_tick", 40},
         {"overlap_hz", 62500000}, {"overlap_wait_ns", 2},
-        {"overlap_request_ns", 100}, {"overlap_ack_ns", 102}, {"overlap_written_ns", 103}
+        {"overlap_request_ns", 100}, {"overlap_ack_ns", 102}, {"overlap_written_ns", 103},
+        {"overlap_method", method}, {"overlap_active_ns", method == FLIP_SCANOUT ? 105 : 103}
     };
     assert(reports < sizeof expected / sizeof expected[0]);
     assert(!strcmp(name, expected[reports].name) && value == expected[reports].value);
@@ -108,7 +126,7 @@ static void reset(void)
     };
     memset(memory.pixels, 0x5a, sizeof memory.pixels);
     memory.control = (struct mailbox){
-        .ready=INSTRUMENT_READY, .mode=UPDATE_POSES, .changes=2,
+        .ready=INSTRUMENT_READY, .mode=UPDATE_POSES, .changes=2, .method=STATIC_SCANOUT,
         .first_tick=10, .kernel_seen_tick=20, .changed_tick=30, .hz=62500000
     };
 }
@@ -127,10 +145,18 @@ int main(void)
     REJECT(ready = 0);
     REJECT(mode = PRE_KERNEL);
     REJECT(mode = 99);
+    REJECT(method = 0);
+    REJECT(method = 99);
     REJECT(stopped = WRITER_STOPPED);
     REJECT(request = LINUX_REQUEST);
     REJECT(fault = 1);
     REJECT(hz = 0);
+
+    reset();
+    assert(screen_open());
+    box->method = FLIP_SCANOUT;
+    assert(!screen_present() && !box->request);
+    unchanged();
 
     reset();
     memory.control.mode = DROP_SOURCE;
@@ -149,18 +175,36 @@ int main(void)
         unchanged();
     }
 
-    reset();
-    assert(screen_open() && screen_open() && maps == 1 && closes == 1 && !unmaps);
     struct surface back = screen_back();
     for (unsigned i = 0; i < width * height; ++i)
         back.pixels[i] = i + 1;
-    assert(!box->request && !reports);
-    assert(screen_present() && linux_owns && reports == 13);
-    assert(!memcmp(memory.pixels, staging, bytes));
-    back.pixels[0] = 999;
-    assert(screen_present() && memory.pixels[0] == 999 && ticks == 4 && reports == 13);
-    box->fault = 1;
-    back.pixels[0] = 777;
-    assert(!screen_present() && memory.pixels[0] == 999);
+    for (int fault = FLIP_CHANGED; fault <= FLIP_FAULT; ++fault) {
+        reset();
+        memory.control.method = FLIP_SCANOUT;
+        response = fault;
+        assert(screen_open() && !box->request);
+        assert(!screen_present() && !reports && !linux_owns);
+        assert(box->request == (fault == FLIP_CHANGED ? LINUX_CANCELLED : LINUX_OWNS));
+        box->stopped = FLIP_DONE;
+        ++back.pixels[0];
+        assert(!screen_present() && !screen_open() && memory.pixels[0] != back.pixels[0]);
+    }
+    for (unsigned choice = STATIC_SCANOUT; choice <= FLIP_SCANOUT; ++choice) {
+        reset();
+        memory.control.method = choice;
+        assert(screen_open() && screen_open() && maps == 1 && closes == 1 && !unmaps);
+        assert(!box->request && !reports);
+        assert(screen_present() && linux_owns && reports == 15);
+        assert(!memcmp(memory.pixels, staging, bytes));
+        back.pixels[0] = 999;
+        assert(screen_present() && memory.pixels[0] == 999 && reports == 15);
+        assert(ticks == (choice == FLIP_SCANOUT ? 6 : 4));
+        if (choice == FLIP_SCANOUT)
+            box->stopped = WRITER_STOPPED;
+        else
+            box->fault = 1;
+        back.pixels[0] = 777;
+        assert(!screen_present() && memory.pixels[0] == 999);
+    }
     return 0;
 }

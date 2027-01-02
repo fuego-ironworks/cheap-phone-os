@@ -12,9 +12,9 @@ class RejectedEvidence(unittest.TestCase):
         ("overlap_open_blanks", 0), ("overlap_changes", 3), ("overlap_blanks", 0),
         ("overlap_first_tick", 3), ("overlap_kernel_seen_tick", 5),
         ("overlap_changed_tick", 6), ("overlap_release_tick", 9), ("overlap_hz", 62500000),
-        ("overlap_wait_ns", 15), ("overlap_request_ns", 3000),
+        ("overlap_method", 1), ("overlap_wait_ns", 15), ("overlap_request_ns", 3000),
         ("overlap_ack_ns", 3015), ("overlap_written_ns", 4000),
-        ("sample_ns", 2500), ("first_commit_ns", 5000),
+        ("overlap_active_ns", 4000), ("sample_ns", 2500), ("first_commit_ns", 5000),
     ]
 
     def check(self, events, images=("a1", "flat", "a1")):
@@ -35,13 +35,13 @@ class RejectedEvidence(unittest.TestCase):
     def test_invalid_order(self):
         for name, value in [("linux_signal", 2), ("before_userspace_changes", 0),
                             ("overlap_open_changes", 4), ("overlap_blanks", 1),
-                            ("overlap_changed_tick", 5), ("overlap_ack_ns", 2999),
+                            ("overlap_changed_tick", 5), ("overlap_active_ns", 3900), ("overlap_method", 2), ("overlap_ack_ns", 2999),
                             ("overlap_wait_ns", 14), ("sample_ns", 3010),
                             ("first_commit_ns", 3999), ("overlap_release_tick", 1)]:
             with self.subTest(name=name), self.assertRaises(RuntimeError):
                 self.check([(k, value if k == name else v) for k, v in self.base])
         with self.assertRaises(RuntimeError):
-            self.check([(k, v + 100_000_000 if k in ("overlap_written_ns", "first_commit_ns") else v)
+            self.check([(k, v + 100_000_000 if k in ("overlap_written_ns", "overlap_active_ns", "first_commit_ns") else v)
                         for k, v in self.base])
 
     def test_during_copy(self):
