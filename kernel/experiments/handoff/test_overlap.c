@@ -10,13 +10,19 @@ static struct {
 } memory;
 _Static_assert(sizeof memory == map_bytes, "one trailing control page");
 static struct fb_fix_screeninfo fixed;
-static unsigned maps, closes, unmaps, reports, ticks;
+static unsigned maps, closes, unmaps, reports, ticks, notifications;
 enum reply { NORMAL, SILENT, LATE, CORRUPT, FAULT, CLOCK_ERROR,
              FLIP_CHANGED, FLIP_SILENT, FLIP_LATE, FLIP_CORRUPT, FLIP_FAULT };
 static enum reply response;
 
 long os_open(const char *name, int flags)
 {
+    if (!strcmp(name, "/dev/return-core")) {
+        assert(flags == (1 | 02000000) && linux_owns && reports == 15);
+        assert(box->request == LINUX_OWNS && !box->fault && !notifications++);
+        assert(box->stopped == (method == FLIP_SCANOUT ? FLIP_DONE : WRITER_STOPPED));
+        return 8;
+    }
     assert(!strcmp(name, "/dev/fb0") && flags == (2 | 02000000));
     return 7;
 }
@@ -36,7 +42,7 @@ long os_ioctl(int fd, unsigned long request, void *value)
     return 0;
 }
 
-void os_close(int fd) { assert(fd == 7); ++closes; }
+void os_close(int fd) { assert(fd == 7 || fd == 8); ++closes; }
 
 void *os_map(int fd, unsigned size, unsigned long long offset)
 {
@@ -118,7 +124,7 @@ static void reset(void)
     scanout = 0;
     box = 0;
     failed = linux_owns = 0;
-    maps = closes = unmaps = reports = ticks = 0;
+    maps = closes = unmaps = reports = ticks = notifications = 0;
     response = NORMAL;
     fixed = (struct fb_fix_screeninfo){
         .id="simple", .smem_start=PIXEL_ADDRESS, .smem_len=sizeof memory,
@@ -198,6 +204,7 @@ int main(void)
         assert(!memcmp(memory.pixels, staging, bytes));
         back.pixels[0] = 999;
         assert(screen_present() && memory.pixels[0] == 999 && reports == 15);
+        assert(notifications == 1 && closes == 2);
         assert(ticks == (choice == FLIP_SCANOUT ? 6 : 4));
         if (choice == FLIP_SCANOUT)
             box->stopped = WRITER_STOPPED;

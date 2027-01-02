@@ -231,6 +231,13 @@ int screen_present(void)
         }
         linux_owns = 1;
         report_takeover(request, ack, written, active);
+        /* Test-only doorbell. The Linux workqueue handles CPU startup.
+         * A failure here must not revoke the completed display transfer. */
+        long notify = os_open("/dev/return-core", 1 | 02000000);
+        if (notify >= 0)
+            os_close(notify);
+        else
+            mark("reclaim_failed", now_ns());
     }
 #endif
     return 1;

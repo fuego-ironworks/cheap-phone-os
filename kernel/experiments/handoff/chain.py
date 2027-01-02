@@ -23,13 +23,9 @@ def layout(args, kernel, program, *, overlap=None, flip=False):
     if overlap:
         if overlap not in ("change", "drop", "late"):
             raise ValueError(overlap)
-        # Linux runs on CPU 0. A disabled CPU node can still count toward
-        # NR_CPUS on ARM32, so remove it and its topology references.
-        nodes = subprocess.check_output(["fdtget", "-l", tree, "/cpus"], text=True).split()
-        if "cpu-map" in nodes:
-            subprocess.run(["fdtput", "-r", tree, "/cpus/cpu-map"], check=True)
-        subprocess.run(["fdtput", "-r", tree, "/cpus/cpu@1"], check=True)
-        extra = " test.overlap=" + ("drop" if overlap == "drop" else "change")
+        # Keep the real CPU map. Only the boot CPU may enter Linux until
+        # PID 1 takes the display and the early worker powers down.
+        extra = " maxcpus=1 test.overlap=" + ("drop" if overlap == "drop" else "change")
         if overlap in ("late", "drop"):
             extra += " test.late_accelerometer"
     if ramdisk.stat().st_size >= 0x1000000 or not 0 < kernel.stat().st_size < 0x4000000:

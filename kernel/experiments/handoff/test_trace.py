@@ -15,6 +15,7 @@ class RejectedEvidence(unittest.TestCase):
         ("overlap_method", 1), ("overlap_wait_ns", 15), ("overlap_request_ns", 3000),
         ("overlap_ack_ns", 3015), ("overlap_written_ns", 4000),
         ("overlap_active_ns", 4000), ("sample_ns", 2500), ("first_commit_ns", 5000),
+        ("core_off_seen_ns", 6000), ("core_linux_mpidr", 1), ("core_linux_ns", 7000),
     ]
 
     def check(self, events, images=("a1", "flat", "a1")):
@@ -37,12 +38,20 @@ class RejectedEvidence(unittest.TestCase):
                             ("overlap_open_changes", 4), ("overlap_blanks", 1),
                             ("overlap_changed_tick", 5), ("overlap_active_ns", 3900), ("overlap_method", 2), ("overlap_ack_ns", 2999),
                             ("overlap_wait_ns", 14), ("sample_ns", 3010),
-                            ("first_commit_ns", 3999), ("overlap_release_tick", 1)]:
+                            ("first_commit_ns", 3999), ("overlap_release_tick", 1),
+                            ("core_off_seen_ns", 3999), ("core_linux_mpidr", 0),
+                            ("core_linux_ns", 6000)]:
             with self.subTest(name=name), self.assertRaises(RuntimeError):
                 self.check([(k, value if k == name else v) for k, v in self.base])
         with self.assertRaises(RuntimeError):
             self.check([(k, v + 100_000_000 if k in ("overlap_written_ns", "overlap_active_ns", "first_commit_ns") else v)
                         for k, v in self.base])
+
+    def test_reclaim(self):
+        with self.assertRaises(RuntimeError):
+            self.check(self.base + [("reclaim_failed", 7001)])
+        with self.assertRaises(RuntimeError):
+            self.check(self.base[:-3] + self.base[-3:][::-1])
 
     def test_during_copy(self):
         a, b = b"abcXYZzzzabc", b"ABCxyzZZZabc"

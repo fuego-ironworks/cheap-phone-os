@@ -24,6 +24,11 @@ def validate(serial, program, mode, images, flip=False):
     for name in values:
         if name.startswith("overlap_") and sum(k == name for k, _ in events) != 1:
             raise RuntimeError(f"duplicate marker: {name}")
+    core = ["core_off_seen_ns", "core_linux_mpidr", "core_linux_ns"]
+    if ([key for key, _ in events if key.startswith("core_")] != core or
+            "reclaim_failed" in values or values["core_linux_mpidr"] != 1 or
+            not values["overlap_active_ns"] <= values["core_off_seen_ns"] < values["core_linux_ns"]):
+        raise RuntimeError("missing power-down or Linux execution on the instrument core")
     if values["overlap_method"] != (2 if flip else 1):
         raise RuntimeError("wrong display method")
     if values["first_page"] != page or values["linux_signal"] != (2 if mode == "drop" else 1):
@@ -72,6 +77,9 @@ def validate(serial, program, mode, images, flip=False):
                 request_to_ack_us=wait//1000,
                 ack_to_written_us=(values["overlap_written_ns"]-values["overlap_ack_ns"])//1000,
                 written_to_active_us=(values["overlap_active_ns"]-values["overlap_written_ns"])//1000,
+                worker_mpidr=values["core_linux_mpidr"],
+                active_to_off_check_us=(values["core_off_seen_ns"]-values["overlap_active_ns"])//1000,
+                off_check_to_linux_cpu_us=(values["core_linux_ns"]-values["core_off_seen_ns"])//1000,
                 views=" ".join(images))
 
 
@@ -131,7 +139,10 @@ def run(kernel, program, mode, flip):
                     deadline = time.monotonic() + 12
                     while time.monotonic() < deadline:
                         serial = guest.log(log)
-                        committed = commit in dict(guest.events(serial))
+                        events = dict(guest.events(serial))
+                        if "reclaim_failed" in events:
+                            raise RuntimeError("CPU return failed")
+                        committed = commit in events and "core_linux_ns" in events
                         view = observe()
                         if view is None:
                             if len(mixed) >= 32:

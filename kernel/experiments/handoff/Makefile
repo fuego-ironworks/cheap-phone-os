@@ -15,10 +15,13 @@ kernel-image:
 	cp "$(src)/virt_sensor.c" "$(handoff)/boot_marker.c" "$(handoff)/mailbox.h" "$(linux)/drivers/char/"
 	echo 'obj-y += virt_sensor.o boot_marker.o' >> "$(linux)/drivers/char/Makefile"
 	grep -v '^CONFIG_DRM' "$(src)/virt.config" > "$(work)/seed"
-	printf '%s\n' CONFIG_FB=y CONFIG_FB_SIMPLE=y >> "$(work)/seed"
+	printf '%s\n' CONFIG_FB=y CONFIG_FB_SIMPLE=y CONFIG_SMP=y CONFIG_NR_CPUS=2 CONFIG_HOTPLUG_CPU=y >> "$(work)/seed"
 	$(MAKE) -s -C "$(linux)" KCONFIG_ALLCONFIG="$(work)/seed" allnoconfig
 	grep -x CONFIG_FB_SIMPLE=y "$(linux)/.config"
-	! grep -E '^CONFIG_(SMP|FRAMEBUFFER_CONSOLE|LOGO|FW_CFG_SYSFS)=y' "$(linux)/.config"
+	grep -x CONFIG_NR_CPUS=2 "$(linux)/.config"
+	grep -x CONFIG_ARM_PSCI=y "$(linux)/.config"
+	grep -x CONFIG_HOTPLUG_CPU=y "$(linux)/.config"
+	! grep -E '^CONFIG_(FRAMEBUFFER_CONSOLE|LOGO|FW_CFG_SYSFS)=y' "$(linux)/.config"
 	$(MAKE) -s -C "$(linux)" -j$$(nproc) zImage
 	cp "$(linux)/arch/arm/boot/zImage" "$(work)/"
 	cp "$(linux)/.config" "$(work)/kernel.config"
