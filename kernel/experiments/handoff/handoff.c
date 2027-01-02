@@ -16,6 +16,9 @@ long long __aeabi_ldiv0(long long value)
     fatal();
 }
 
+void enter_linux(void) __attribute__((noreturn));
+
+#ifndef OVERLAP
 int __real_publish(unsigned *);
 void __real_replay(void);
 
@@ -32,6 +35,12 @@ __attribute__((noreturn)) void __wrap_replay(void)
     /* The host has checked the final blank by the time this call returns.
      * Do not pass a replay timestamp or live sample across the boundary. */
     __real_replay();
+    enter_linux();
+}
+#endif
+
+void enter_linux(void)
+{
     __asm__ volatile(
         "dsb sy\n"
         "mov r0, #0\n"

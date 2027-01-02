@@ -1,0 +1,156 @@
+"""QEMU-only test of concurrent ARM execution and exclusive display ownership."""
+from pathlib import Path
+import csv
+import socket
+import subprocess
+import sys
+import time
+
+from chain import early, guest, layout, machine
+
+
+def validate(serial, program, mode, images):
+    events = guest.events(serial)
+    values = dict(events)
+    page, prefix, expected, _ = guest.PROGRAMS[program]
+    commit = "first_commit_ns" if prefix == "app" else prefix + "_commit_ns"
+    stages = ["linux_signal", "before_userspace_changes", "pid1_ns", "first_page",
+              "display_open_ns", "overlap_request_ns", "overlap_ack_ns", "overlap_written_ns", commit]
+    if [name for name, _ in events if name in stages] != stages:
+        raise RuntimeError(f"missing, duplicate or reordered handoff stage: {events}")
+    for name in values:
+        if name.startswith("overlap_") and sum(k == name for k, _ in events) != 1:
+            raise RuntimeError(f"duplicate marker: {name}")
+    if values["first_page"] != page or values["linux_signal"] != (2 if mode == "drop" else 1):
+        raise RuntimeError("wrong program or control")
+    if not (0 < values["before_userspace_changes"] <= values["overlap_open_changes"]
+            <= values["overlap_changes"]):
+        raise RuntimeError(f"no confirmed update inside Linux boot: {events}")
+    if not (0 <= values["overlap_open_blanks"] <= values["overlap_blanks"] == int(mode == "drop")):
+        raise RuntimeError("unexpected expiry")
+    if not (0 < values["pid1_ns"] <= values["display_open_ns"] <= values["overlap_request_ns"]
+            <= values["overlap_ack_ns"] <= values["overlap_written_ns"] <= values[commit]):
+        raise RuntimeError("guest timestamp order")
+    wait = values["overlap_ack_ns"] - values["overlap_request_ns"]
+    if wait != values["overlap_wait_ns"] or wait >= 50_000_000:
+        raise RuntimeError("release interval")
+    if program == "accelerometer":
+        if not (values["pid1_ns"] < values["sample_ns"] <= values["overlap_request_ns"]
+                and values["overlap_written_ns"] - values["sample_ns"] < 100_000_000):
+            raise RuntimeError("Linux did not replace the inherited image with a fresh sample")
+        if mode in ("late", "drop"):
+            guest.check_late_sensor(serial)
+
+    # These four markers share the virtual ARM physical counter. Never
+    # subtract one of them from Linux CLOCK_BOOTTIME or host time.
+    hz = values["overlap_hz"]
+    times = [values["overlap_" + k + "_tick"] for k in
+             ("first", "kernel_seen", "changed", "release")]
+    if hz <= 0 or times != sorted(set(times)) or times[0] <= 0:
+        raise RuntimeError("invalid or wrapped virtual timer")
+    if images[0] != "a1" or images[-1] != expected or "flat" not in images[1:-1]:
+        raise RuntimeError(f"missing display transition: {images}")
+    if ("expired" in images) != (mode == "drop"):
+        raise RuntimeError(f"wrong blanking behavior: {images}")
+    if mode == "late" and ("tilted" not in images or values["overlap_changes"] < 3):
+        raise RuntimeError("instrument did not continue during delayed Linux sensor start")
+    if mode == "drop" and (values["overlap_changes"] != 1 or
+                           images[-2] != "expired" or images.count("expired") != 1):
+        raise RuntimeError("failed to clear stalled instrument")
+    return dict(program=program, mode=mode, changes_before_userspace=values["before_userspace_changes"],
+                changes_at_release=values["overlap_changes"], expires=values["overlap_blanks"],
+                change_after_signal_us=(times[2]-times[1])*1000000//hz,
+                request_to_ack_us=wait//1000,
+                ack_to_written_us=(values["overlap_written_ns"]-values["overlap_ack_ns"])//1000,
+                views=" ".join(images))
+
+
+def run(kernel, program, mode):
+    label = "overlap-" + program + "-" + mode
+    endpoint = Path("monitor.sock")
+    endpoint.unlink(missing_ok=True)
+    args = machine()
+    args[args.index("virt")] = "virt,secure=off,virtualization=off,gic-version=2"
+    args.extend(["-smp", "2", "-accel", "tcg,thread=multi"])
+    layout(args, kernel, program, overlap=mode)
+    args.extend(["-serial", "stdio", "-qmp", f"unix:{endpoint},server=on,wait=off"])
+    log = Path(label + ".log")
+    capture = Path("current.ppm").resolve()
+    _, prefix, expected, _ = guest.PROGRAMS[program]
+    commit = "first_commit_ns" if prefix == "app" else prefix + "_commit_ns"
+    views = {Path(name + ".ppm").read_bytes(): name
+             for name in {"a1", "flat", "tilted", "expired", expected}}
+    images = []
+    unmatched = 0
+    print("Concurrent ARM handoff", label)
+    with log.open("wb", buffering=0) as output, subprocess.Popen(
+            args, stdin=subprocess.PIPE, stdout=output) as vm:
+        try:
+            deadline = time.monotonic() + 12
+            while b"running\n" not in log.read_bytes():
+                if vm.poll() is not None or b"ERROR" in log.read_bytes() or time.monotonic() > deadline:
+                    raise RuntimeError("ARM worker did not start")
+                time.sleep(.01)
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.settimeout(4)
+                sock.connect(str(endpoint))
+                with sock.makefile("rwb", buffering=0) as stream:
+                    early.command(stream, "qmp_capabilities")
+
+                    def observe():
+                        capture.unlink(missing_ok=True)
+                        early.command(stream, "screendump", filename=str(capture))
+                        pixels = capture.read_bytes()
+                        view = views.get(pixels)
+                        if view and (not images or images[-1] != view):
+                            images.append(view)
+                            Path(label + "-" + view + ".ppm").write_bytes(pixels)
+                        return view
+
+                    if observe() != "a1":
+                        raise RuntimeError("wrong first reading")
+                    vm.stdin.write(b"n")
+                    vm.stdin.flush()
+                    # After this single UART checkpoint neither CPU waits for
+                    # a capture. An in-progress simplefb copy may be sampled.
+                    deadline = time.monotonic() + 12
+                    while time.monotonic() < deadline:
+                        serial = guest.log(log)
+                        committed = commit in dict(guest.events(serial))
+                        view = observe()
+                        if view is None:
+                            unmatched += 1
+                        if committed and view == expected:
+                            break
+                        time.sleep(.004)
+                    else:
+                        raise RuntimeError("no confirmed Linux frame")
+                    early.command(stream, "quit")
+        finally:
+            if vm.poll() is None:
+                vm.terminate()
+            try:
+                vm.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                vm.kill()
+            endpoint.unlink(missing_ok=True)
+            print("Observed", images, "unmatched captures", unmatched)
+            print(log.read_text(errors="replace")[-2600:])
+    result = validate(guest.log(log), program, mode, images)
+    result["unmatched_captures"] = unmatched
+    print("PASS", result)
+    return result
+
+
+if __name__ == "__main__":
+    image = Path(sys.argv[1]).resolve()
+    scenarios = [(p, "change") for p in guest.PROGRAMS]
+    scenarios.extend([("accelerometer", "late"), ("accelerometer", "drop")])
+    with Path("overlap.tsv").open("w") as output:
+        for index, (program, mode) in enumerate(scenarios):
+            row = run(image, program, mode)
+            if index == 0:
+                writer = csv.DictWriter(output, row, delimiter="\t", lineterminator="\n")
+                writer.writeheader()
+            writer.writerow(row)
+            output.flush()

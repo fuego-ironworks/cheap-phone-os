@@ -9,6 +9,78 @@ _Static_assert(sizeof(unsigned) == 4, "XRGB8888 words");
 static unsigned staging[width * height];
 static volatile unsigned *scanout;
 
+#ifdef OVERLAP
+#include "mailbox.h"
+_Static_assert(VIDEO_BYTES == bytes && VIDEO_BYTES % 4096 == 0, "scanout layout");
+enum { map_bytes = VIDEO_BYTES + MAILBOX_BYTES, timeout_ns = 50000000 };
+static volatile struct mailbox *box;
+static unsigned boot_mode, open_changes, open_blanks;
+static int linux_owns, failed;
+
+static void barrier(void)
+{
+#if defined(__arm__)
+    __asm__ volatile("dsb sy" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+}
+
+static int valid_source(void)
+{
+    if (box->ready != INSTRUMENT_READY)
+        return 0;
+    barrier();
+    return box->mode == boot_mode && box->hz && !box->fault;
+}
+
+/* The first Linux image is staged before we ask the other CPU to stop.
+ * No timeout, malformed acknowledgment or late reply grants ownership. */
+static int acquire(uint64_t *request, uint64_t *ack)
+{
+    if (!valid_source() || box->stopped || box->request)
+        return 0;
+    *request = now_ns();
+    if (!*request)
+        return 0;
+    barrier();
+    box->request = LINUX_REQUEST;
+    barrier();
+    /* Also bound iterations if the guest clock stalls. */
+    for (unsigned polls = 0; polls < (1u << 20); ++polls) {
+        unsigned stopped = box->stopped;
+        *ack = now_ns();
+        if (*ack - *request >= timeout_ns || box->fault)
+            return 0;
+        if (stopped) {
+            barrier();
+            return stopped == WRITER_STOPPED && box->request == LINUX_REQUEST &&
+                   valid_source() && box->changes >= open_changes && box->blanks >= open_blanks;
+        }
+    }
+    return 0;
+}
+
+static void report_takeover(uint64_t request, uint64_t ack, uint64_t written)
+{
+    mark("overlap_open_changes", open_changes);
+    mark("overlap_open_blanks", open_blanks);
+    mark("overlap_changes", box->changes);
+    mark("overlap_blanks", box->blanks);
+    mark("overlap_first_tick", box->first_tick);
+    mark("overlap_kernel_seen_tick", box->kernel_seen_tick);
+    mark("overlap_changed_tick", box->changed_tick);
+    mark("overlap_release_tick", box->release_tick);
+    mark("overlap_hz", box->hz);
+    mark("overlap_wait_ns", ack - request);
+    mark("overlap_request_ns", request);
+    mark("overlap_ack_ns", ack);
+    mark("overlap_written_ns", written);
+}
+#else
+enum { map_bytes = bytes };
+#endif
+
 static int channel(struct fb_bitfield field, unsigned offset)
 {
     return field.length == 8 && field.offset == offset && !field.msb_right;
@@ -25,8 +97,14 @@ static int expected_framebuffer(int fd)
     for (unsigned i = 0; i < sizeof driver; ++i)
         if (fix.id[i] != driver[i])
             return 0;
-    return fix.smem_start == 0x4e000000UL && fix.smem_len >= bytes &&
-           fix.type == FB_TYPE_PACKED_PIXELS && fix.visual == FB_VISUAL_TRUECOLOR &&
+#ifdef OVERLAP
+    if (fix.smem_start != PIXEL_ADDRESS || fix.smem_len != map_bytes)
+        return 0;
+#else
+    if (fix.smem_start != 0x4e000000UL || fix.smem_len < bytes)
+        return 0;
+#endif
+    return fix.type == FB_TYPE_PACKED_PIXELS && fix.visual == FB_VISUAL_TRUECOLOR &&
            fix.line_length == pitch && var.bits_per_pixel == 32 &&
            var.xres == width && var.yres == height &&
            var.xres_virtual == width && var.yres_virtual == height &&
@@ -38,22 +116,40 @@ static int expected_framebuffer(int fd)
 
 int screen_open(void)
 {
+#ifdef OVERLAP
+    if (failed)
+        return 0;
+#endif
     if (scanout)
         return 1;
     int fd = os_open("/dev/fb0", 2 | 02000000); /* O_RDWR | O_CLOEXEC */
     if (fd < 0)
         return 0;
-    if (expected_framebuffer(fd))
-        scanout = os_map(fd, bytes, 0);
+    void *mapping = expected_framebuffer(fd) ? os_map(fd, map_bytes, 0) : 0;
     os_close(fd); /* mmap retains its own reference */
-    return scanout != 0;
+    if (!mapping)
+        return 0;
+#ifdef OVERLAP
+    box = (volatile struct mailbox *)((unsigned char *)mapping + VIDEO_BYTES);
+    boot_mode = box->mode;
+    if ((boot_mode != UPDATE_POSES && boot_mode != DROP_SOURCE) ||
+        !valid_source() || box->request || box->stopped) {
+        os_unmap(mapping, map_bytes);
+        box = 0;
+        return 0;
+    }
+    open_changes = box->changes;
+    open_blanks = box->blanks;
+#endif
+    scanout = mapping;
+    return 1;
 }
 
 void screen_report(void)
 {
     /* One fixed scanout and a private staging array, no KMS pair. */
     mark("simplefb_pitch_bytes", pitch);
-    mark("simplefb_map_bytes", bytes);
+    mark("simplefb_map_bytes", map_bytes);
     mark("staging_bytes", sizeof(staging));
 }
 
@@ -66,12 +162,30 @@ int screen_present(void)
 {
     if (!scanout)
         return 0;
+#ifdef OVERLAP
+    uint64_t request = 0, ack = 0;
+    if (failed)
+        return 0;
+    int granted = linux_owns ?
+        valid_source() && box->request == LINUX_REQUEST && box->stopped == WRITER_STOPPED :
+        acquire(&request, &ack);
+    if (!granted) {
+        failed = 1;
+        return 0;
+    }
+#endif
     /* PID 1 has a complete staged image and has checked generation and age.
      * simplefb has no page flip. This copy can tear during active scanout. */
     for (unsigned i = 0; i < width * height; ++i)
         scanout[i] = staging[i];
 #if defined(__arm__)
     __asm__ volatile("dsb sy" ::: "memory");
+#endif
+#ifdef OVERLAP
+    if (!linux_owns) {
+        linux_owns = 1;
+        report_takeover(request, ack, now_ns());
+    }
 #endif
     return 1;
 }
