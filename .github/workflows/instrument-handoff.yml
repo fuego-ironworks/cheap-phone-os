@@ -42,7 +42,7 @@ jobs:
             _/out/handoff/kernel.config
             _/out/handoff/zImage
             _/out/handoff/SHA256SUMS
-          key: handoff-arm-v1-${{ env.KERNEL }}-${{ hashFiles('instruments/accelerometer/virt.config', 'instruments/accelerometer/virt_sensor.c', 'kernel/experiments/handoff/Makefile') }}
+          key: handoff-arm-v1-${{ env.KERNEL }}-${{ hashFiles('instruments/accelerometer/virt.config', 'instruments/accelerometer/virt_sensor.c', 'kernel/experiments/handoff/Makefile', 'kernel/experiments/handoff/boot_marker.c', 'kernel/experiments/handoff/mailbox.h') }}
       - name: Build virtual ARM Linux with simplefb
         if: steps.kernel.outputs.cache-hit != 'true'
         run: make -f kernel/experiments/handoff/Makefile kernel-image

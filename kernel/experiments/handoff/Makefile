@@ -12,12 +12,13 @@ kernel-image:
 	mkdir -p "$(work)" "$(linux)"
 	curl --fail --location --retry 3 -o "$(work)/source.tar.gz" "https://codeload.github.com/gregkh/linux/tar.gz/$(KERNEL)"
 	tar -xzf "$(work)/source.tar.gz" -C "$(linux)" --strip-components=1
-	cp "$(src)/virt_sensor.c" "$(linux)/drivers/char/"
-	echo 'obj-y += virt_sensor.o' >> "$(linux)/drivers/char/Makefile"
+	cp "$(src)/virt_sensor.c" "$(handoff)/boot_marker.c" "$(handoff)/mailbox.h" "$(linux)/drivers/char/"
+	echo 'obj-y += virt_sensor.o boot_marker.o' >> "$(linux)/drivers/char/Makefile"
 	grep -v '^CONFIG_DRM' "$(src)/virt.config" > "$(work)/seed"
 	printf '%s\n' CONFIG_FB=y CONFIG_FB_SIMPLE=y >> "$(work)/seed"
 	$(MAKE) -s -C "$(linux)" KCONFIG_ALLCONFIG="$(work)/seed" allnoconfig
 	grep -x CONFIG_FB_SIMPLE=y "$(linux)/.config"
+	! grep -E '^CONFIG_(SMP|FRAMEBUFFER_CONSOLE|LOGO)=y' "$(linux)/.config"
 	$(MAKE) -s -C "$(linux)" -j$$(nproc) zImage
 	cp "$(linux)/arch/arm/boot/zImage" "$(work)/"
 	cp "$(linux)/.config" "$(work)/kernel.config"
