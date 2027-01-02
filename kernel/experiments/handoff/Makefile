@@ -18,7 +18,7 @@ kernel-image:
 	printf '%s\n' CONFIG_FB=y CONFIG_FB_SIMPLE=y >> "$(work)/seed"
 	$(MAKE) -s -C "$(linux)" KCONFIG_ALLCONFIG="$(work)/seed" allnoconfig
 	grep -x CONFIG_FB_SIMPLE=y "$(linux)/.config"
-	! grep -E '^CONFIG_(SMP|FRAMEBUFFER_CONSOLE|LOGO)=y' "$(linux)/.config"
+	! grep -E '^CONFIG_(SMP|FRAMEBUFFER_CONSOLE|LOGO|FW_CFG_SYSFS)=y' "$(linux)/.config"
 	$(MAKE) -s -C "$(linux)" -j$$(nproc) zImage
 	cp "$(linux)/arch/arm/boot/zImage" "$(work)/"
 	cp "$(linux)/.config" "$(work)/kernel.config"

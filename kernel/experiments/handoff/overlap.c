@@ -84,6 +84,7 @@ void instrument_worker(void)
     }
     box->first_tick = (unsigned)ticks();
     box->hz = frequency;
+    box->method = STATIC_SCANOUT;
     fence();
     box->ready = INSTRUMENT_READY;
     fence();

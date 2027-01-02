@@ -11,6 +11,8 @@
 #define LINUX_CANCELLED 0x43414e43u
 #define LINUX_OWNS 0x4f574e53u
 #define WRITER_STOPPED 0x53544f50u
+#define FLIP_DONE 0x464c4950u
+enum scanout_method { STATIC_SCANOUT = 1, FLIP_SCANOUT = 2 };
 enum boot_mode { PRE_KERNEL, UPDATE_POSES, DROP_SOURCE };
 
 struct mailbox {
@@ -22,6 +24,7 @@ struct mailbox {
     unsigned stopped;     /* CPU 1 quiescent pending Linux decision */
     unsigned fault;
     unsigned first_tick, kernel_seen_tick, changed_tick, release_tick, hz;
+    unsigned method;      /* fixed visible address or virtual page flip */
 };
 _Static_assert(sizeof(unsigned) == 4 && sizeof(struct mailbox) <= MAILBOX_BYTES,
                "QEMU mailbox layout");
