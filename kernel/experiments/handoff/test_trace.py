@@ -52,6 +52,8 @@ class RejectedEvidence(unittest.TestCase):
             self.check(self.base + [("reclaim_failed", 7001)])
         with self.assertRaises(RuntimeError):
             self.check(self.base[:-3] + self.base[-3:][::-1])
+        with self.assertRaises(RuntimeError):
+            self.check(self.base[-3:] + self.base[:-3])
 
     def test_during_copy(self):
         a, b = b"abcXYZzzzabc", b"ABCxyzZZZabc"

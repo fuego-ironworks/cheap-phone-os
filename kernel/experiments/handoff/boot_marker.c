@@ -67,21 +67,26 @@ static void reclaim(struct work_struct *work)
     u32 observed = ~0U;
     u32 target = cpu_logical_map(1);
     int state = psci_ops.affinity_info(target, 0);
+    u64 observed_at = ktime_get_boottime_ns(), confirmed_at;
 
     /* The worker's display acknowledgment precedes its CPU_OFF call. */
-    if (state == PSCI_0_2_AFFINITY_LEVEL_ON && time_before(jiffies, deadline)) {
-        schedule_delayed_work(&reclaim_work, 1);
+    if (state == PSCI_0_2_AFFINITY_LEVEL_ON) {
+        if (time_before(jiffies, deadline))
+            schedule_delayed_work(&reclaim_work, 1);
+        else
+            pr_info("accel core_still_on_ns %llu\n", observed_at);
         return;
     }
     if (state != PSCI_0_2_AFFINITY_LEVEL_OFF || cpu_online(1) ||
         !get_cpu_device(1))
         goto failed;
-    pr_info("accel core_off_seen_ns %llu\n", ktime_get_boottime_ns());
     if (add_cpu(1) || !cpu_online(1) || num_online_cpus() != 2 ||
         smp_call_function_single(1, identify_cpu, &observed, 1) || observed != target)
         goto failed;
+    confirmed_at = ktime_get_boottime_ns();
+    pr_info("accel core_off_seen_ns %llu\n", observed_at);
     pr_info("accel core_linux_mpidr %u\n", observed);
-    pr_info("accel core_linux_ns %llu\n", ktime_get_boottime_ns());
+    pr_info("accel core_linux_ns %llu\n", confirmed_at);
     return;
 failed:
     pr_err("accel reclaim_failed %llu\n", ktime_get_boottime_ns());

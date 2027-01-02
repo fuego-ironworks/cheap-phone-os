@@ -1,6 +1,7 @@
 # The image and BOTH stacks must survive Linux reclaiming low RAM.
 .PHONY: overlap
 overlap: chain
+	python3 -B "$(handoff)/test_firmware.py" -v
 	python3 -B "$(handoff)/test_trace.py"
 	$(HOSTCC) $(common) -O2 -DOVERLAP -I"$(src)" "$(handoff)/test_overlap.c" -o "$(out)/test_overlap"
 	"$(out)/test_overlap"
@@ -18,4 +19,4 @@ overlap: chain
 	    "$(handoff)/screen_fb.c" -lgcc -o "$(out)/root/init"
 	cd "$(out)/root" && touch -d @0 init && printf '%s\n' $(payload) | cpio -o -H newc --owner=0:0 --reproducible > ../overlap.cpio
 	cd "$(out)" && $(CROSS_COMPILE)size overlap.elf flip.elf && sha256sum overlap.elf flip.elf overlap.cpio
-	cd "$(out)" && timeout 120s python3 -Bu "$(handoff)/overlap.py" "$(work)/zImage"
+	cd "$(out)" && timeout 180s python3 -Bu "$(handoff)/overlap.py" "$(work)/zImage"

@@ -172,6 +172,12 @@ int screen_open(void)
     }
     open_changes = box->changes;
     open_blanks = box->blanks;
+    /* A first submission used up its sensor age budget faulting in
+     * the staging area and copying. Touch each private page before
+     * advertising readiness. The early worker still owns scanout. */
+    for (unsigned i = 0; i < bytes / sizeof(unsigned); i += 4096 / sizeof(unsigned))
+        ((volatile unsigned *)staging)[i] = 0;
+    ((volatile unsigned *)staging)[width * height - 1] = 0;
 #endif
     scanout = mapping;
     return 1;

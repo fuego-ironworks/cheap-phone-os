@@ -25,7 +25,8 @@ def validate(serial, program, mode, images, flip=False):
         if name.startswith("overlap_") and sum(k == name for k, _ in events) != 1:
             raise RuntimeError(f"duplicate marker: {name}")
     core = ["core_off_seen_ns", "core_linux_mpidr", "core_linux_ns"]
-    if ([key for key, _ in events if key.startswith("core_")] != core or
+    if ([key for key, _ in events if key.startswith("core_") or key == "overlap_active_ns"]
+            != ["overlap_active_ns", *core] or
             "reclaim_failed" in values or values["core_linux_mpidr"] != 1 or
             not values["overlap_active_ns"] <= values["core_off_seen_ns"] < values["core_linux_ns"]):
         raise RuntimeError("missing power-down or Linux execution on the instrument core")
@@ -83,14 +84,15 @@ def validate(serial, program, mode, images, flip=False):
                 views=" ".join(images))
 
 
-def run(kernel, program, mode, flip):
-    label = f"overlap-{program}-{mode}-{'flip' if flip else 'copy'}"
+def run(kernel, program, mode, flip, conduit):
+    label = f"overlap-{conduit}-{program}-{mode}-{'flip' if flip else 'copy'}"
     endpoint = Path("monitor.sock")
     endpoint.unlink(missing_ok=True)
     args = machine()
-    args[args.index("virt")] = "virt,secure=off,virtualization=off,gic-version=2"
+    virtualization = "on" if conduit == "smc" else "off"
+    args[args.index("virt")] = f"virt,secure=off,virtualization={virtualization},gic-version=2"
     args.extend(["-smp", "2", "-accel", "tcg,thread=multi"])
-    layout(args, kernel, program, overlap=mode, flip=flip)
+    layout(args, kernel, program, overlap=mode, flip=flip, conduit=conduit)
     args.extend(["-serial", "stdio", "-qmp", f"unix:{endpoint},server=on,wait=off"])
     log = Path(label + ".log")
     capture = Path("current.ppm").resolve()
@@ -111,6 +113,8 @@ def run(kernel, program, mode, flip):
                 if vm.poll() is not None or b"ERROR" in log.read_bytes() or time.monotonic() > deadline:
                     raise RuntimeError("ARM worker did not start")
                 time.sleep(.01)
+            if log.read_bytes() != f"{conduit} running\n".encode():
+                raise RuntimeError("unexpected early CPU mode or PSCI method")
             with socket.socket(socket.AF_UNIX) as sock:
                 sock.settimeout(4)
                 sock.connect(str(endpoint))
@@ -169,6 +173,7 @@ def run(kernel, program, mode, flip):
     result = validate(guest.log(log), program, mode, images, flip)
     references = {name: data for data, name in views.items()}
     runs = [classify(path, references, mode, expected) for path in mixed]
+    result["conduit"] = conduit
     result["host_launch_to_early_check_us"] = (early_verified - launched)//1000
     if flip and mixed:
         raise RuntimeError("a virtual address flip exposed a partial frame")
@@ -185,9 +190,10 @@ if __name__ == "__main__":
     scenarios.extend([("accelerometer", "late"), ("accelerometer", "drop")])
     with Path("overlap.tsv").open("w") as output:
         writer = None
-        for index, (program, mode) in enumerate(scenarios):
-            for flip in ((False, True) if index % 2 == 0 else (True, False)):
-                row = run(image, program, mode, flip)
+        trials = [(p, m, c) for p, m in scenarios for c in ("hvc", "smc")]
+        for index, (program, mode, conduit) in enumerate(trials):
+            for flip in ((False, True) if (index + index // 2) % 2 == 0 else (True, False)):
+                row = run(image, program, mode, flip, conduit)
                 if writer is None:
                     writer = csv.DictWriter(output, row, delimiter="\t", lineterminator="\n")
                     writer.writeheader()
