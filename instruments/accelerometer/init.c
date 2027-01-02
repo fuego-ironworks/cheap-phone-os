@@ -14,6 +14,7 @@ static uint32_t generation;
 static int display, public_disk, visible;
 static uint64_t clear_at;
 static int trace_display, trace_full;
+static int poll_display;
 static unsigned retention;
 static uint64_t sample_pages_at;
 static unsigned seeded; /* consecutive acknowledged poses in this view, capped at two */
@@ -32,7 +33,7 @@ static unsigned first_program(const char *line)
 {
     unsigned result = ACCEL_PAGE;
     int seen = 0, volumes = 0;
-    public_disk = trace_display = trace_full = 0;
+    public_disk = trace_display = trace_full = poll_display = 0;
     retention = RELEASE_IDLE;
     while (*line) {
         if (*line <= ' ') {
@@ -46,6 +47,8 @@ static unsigned first_program(const char *line)
             break;
         if (end-line == 12 && prefix(line, "test.display"))
             trace_display = 1;
+        if (end-line == 17 && prefix(line, "test.poll_display"))
+            poll_display = 1;
         if (end-line == 9 && prefix(line, "test.full"))
             trace_full = 1;
         if (end-line == 9 && prefix(line, "test.keep"))
@@ -81,6 +84,18 @@ static void publish_status(void)
     for (unsigned i = 0; i < COUNT; ++i)
         if (children[i].pid)
             __atomic_store_n(&children[i].frame->ready, (unsigned)display, __ATOMIC_RELEASE);
+}
+
+static void display_ready(void)
+{
+    seeded = 0;
+    display = 1;
+    publish_status();
+    /* The child may already be polling its command pipe. The ready word
+     * stays authoritative. A full pipe already wakes poll, and the old
+     * timeout remains a fallback. Never repeat a focus command here. */
+    if (!poll_display && foreground < COUNT && children[foreground].pid)
+        os_send(children[foreground].pipe, (struct command){DISPLAY_READY, 0, 0, generation});
 }
 
 static int send(unsigned target, unsigned op, unsigned x, unsigned y, uint32_t token)
@@ -299,9 +314,7 @@ __attribute__((noreturn)) void _start(void)
                 mark("display_open_ns", now_ns());
                 if (trace_display)
                     screen_report();
-                seeded = 0;
-                display = 1;
-                publish_status();
+                display_ready();
             } else if (!warned) {
                 mark("missing_screen", now_ns());
                 warned = 1;

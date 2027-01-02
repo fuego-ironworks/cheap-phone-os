@@ -14,6 +14,7 @@ _Static_assert(sizeof(struct sample) == 24, "sample ABI");
 enum { MAX_AGE_NS = 100000000, FORMAT_ACC1 = 0x31434341 };
 struct live {
     uint64_t last_ns;
+    uint64_t drawn_ns; /* End of drawing for the last acknowledged pose. */
     unsigned code;
     int visible;
     /* The Linux renderer reuses one surface. The direct replay alternates two. */

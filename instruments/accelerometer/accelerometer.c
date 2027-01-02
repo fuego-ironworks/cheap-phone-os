@@ -8,7 +8,7 @@ __attribute__((noreturn)) void _start(void)
     uint64_t start = now_ns(), panel = 0;
     struct live state = { .last_ns = start };
     int fd = -1, first = 1, recovering = 0;
-    int active = 0;
+    int active = 0, wake_seen = 0;
     mark("app_ns", start);
     mark("app_pid", os_pid());
     if (!start) {
@@ -29,7 +29,10 @@ __attribute__((noreturn)) void _start(void)
             } else if (message.op == '+') {
                 active = 1;
                 panel = 0;
+                wake_seen = 0;
                 state.last_ns = now_ns();
+            } else if (message.op == DISPLAY_READY && active && !panel) {
+                wake_seen = 1;
             }
         }
         if (!active) {
@@ -75,6 +78,8 @@ __attribute__((noreturn)) void _start(void)
             uint64_t commit = now_ns();
             mark("buffers_ns", panel);
             mark("sample_ns", state.last_ns);
+            mark("drawn_ns", state.drawn_ns);
+            mark("wake_seen", wake_seen);
             mark("first_commit_ns", commit);
             first = 0;
         } else if (result == EXPIRED) {

@@ -57,15 +57,30 @@ PROGRAMS = {
 class Matched:
     position: int
     program: str
+    poll: bool = False
 
     def __str__(self):
-        return f"matched-{self.position:02}-{self.program}"
+        group = "poll" if self.poll else "matched"
+        return f"{group}-{self.position:02}-{self.program}"
 
 
 def matched_boots():
     # Each program occupies each position in a triplet equally often.
     orders = list(itertools.permutations(PROGRAMS)) * 2
     return [Matched(i, name) for i, name in enumerate(itertools.chain(*orders), 1)]
+
+
+def with_poll_controls():
+    # Same boot image and hardware. Alternate which member of each
+    # Accelerometer pair runs first without changing the three-way series.
+    poll_first = True
+    for trial in matched_boots():
+        if trial.program != "accelerometer":
+            yield trial
+            continue
+        control = Matched(trial.position, trial.program, poll=True)
+        yield from ((control, trial) if poll_first else (trial, control))
+        poll_first = not poll_first
 
 
 def selected(trial):
@@ -97,6 +112,8 @@ def boot(kernel, trial):
     serial = "console=ttyAMA0 rdinit=/init panic=1"
     serial += " loglevel=7" if trial == "late-sensor" else " loglevel=4"
     serial += " cheap.first=" + first + " cheap.files=vda"
+    if isinstance(trial, Matched) and trial.poll:
+        serial += " test.poll_display"
     if trial in DISPLAY_PROBES:
         full, policy = DISPLAY_PROBES[trial]
         serial += " test.display" + (" test.full" if full else "")
@@ -165,6 +182,8 @@ def boot(kernel, trial):
         raise RuntimeError("expected exactly one KMS acquisition")
     if isinstance(trial, Matched):
         result.update(matched_times(serial, first, swiped=True))
+        if first == "accelerometer":
+            result.update(first_frame_times(serial, trial.poll))
     elif trial in DISPLAY_PROBES:
         display_costs(serial, full, policy)
     elif first == "home":
@@ -198,9 +217,10 @@ def events(serial):
 
 
 def control_ready(serial, trial):
-    # The guest emits all three first-frame markers only after a successful
+    # The guest emits first-frame markers only after a successful
     # presentation. Neither missing-device case can have even one of them.
-    forbidden = {"buffers_ns", "sample_ns", "first_commit_ns", "expired_ns", "recovered_ns"}
+    forbidden = {"buffers_ns", "sample_ns", "drawn_ns", "wake_seen",
+                 "first_commit_ns", "expired_ns", "recovered_ns"}
     if trial == "no-display":
         required = ("missing_screen", "unshown_sample_ns")
         forbidden.update(("missing_sensor", "waiting_for_sample_ns", "display_open_ns",
@@ -270,7 +290,7 @@ def validate_selected(serial, trial, *, polling=False):
     pid = "chat_pid" if chat else "files_pid"
     started = "chat_ns" if chat else "files_ns"
     required = {"pid1_ns", "first_page", "input_ready_ns", pid, started}
-    forbidden = {"app_ns", "app_pid", "sample_ns", "first_commit_ns", "missing_sensor",
+    forbidden = {"app_ns", "app_pid", "sample_ns", "drawn_ns", "wake_seen", "first_commit_ns", "missing_sensor",
                  "waiting_for_sample_ns", "unshown_sample_ns", "buffers_ns"}
     if chat:
         forbidden.update(("files_ns", "files_ready_ns", "storage_wait_ns",
@@ -338,7 +358,7 @@ def matched_times(serial, program, *, swiped):
     required = {"first_page", "pid1_ns", "input_ready_ns", "display_open_ns", start, pid, commit}
     activity = {
         "app": {"app_ns", "app_pid", "buffers_ns", "sample_ns", "first_commit_ns",
-                "unshown_sample_ns", "waiting_for_sample_ns", "missing_sensor"},
+                "unshown_sample_ns", "waiting_for_sample_ns", "missing_sensor", "drawn_ns", "wake_seen"},
         "chat": {"chat_ns", "chat_pid", "chat_commit_ns"},
         "files": {"files_ns", "files_pid", "files_ready_ns", "files_commit_ns",
                   "storage_wait_ns", "files_wait_commit_ns"},
@@ -388,6 +408,28 @@ def matched_times(serial, program, *, swiped):
                 guest_pid1_to_commit_ns=frame - origin,
                 guest_pid1_to_frame_and_input_ns=ready - origin,
                 guest_swipe_to_home_commit_ns=times["home_commit_ns"] - times["home_swipe_ns"])
+
+
+def first_frame_times(serial, poll):
+    # Only the QEMU fixture timestamps the sample at read time. A real
+    # board's most recent valid acquisition may predate display readiness.
+    needed = ("display_open_ns", "buffers_ns", "sample_ns", "drawn_ns", "first_commit_ns")
+    values = {}
+    for key, value in events(serial):
+        if key in needed or key == "wake_seen":
+            if key in values:
+                raise RuntimeError(f"repeated {key}")
+            values[key] = value
+    if not set(needed).issubset(values) or values.get("wake_seen") not in (0, 1):
+        raise RuntimeError(f"missing first frame evidence {values}")
+    stamps = [values[key] for key in needed]
+    # The renderer must still have a fresh sample when drawing ends.
+    # A later KMS acknowledgment can legitimately fall outside this limit.
+    if (stamps[0] <= 0 or stamps != sorted(stamps) or (poll and values["wake_seen"])
+            or values["drawn_ns"] - values["sample_ns"] >= 100_000_000):
+        raise RuntimeError(f"invalid first frame evidence {values}")
+    durations = [end - start for start, end in zip(stamps, stamps[1:])]
+    return dict(zip(PHASE_COLUMNS, durations, strict=True), wake_seen=values["wake_seen"])
 
 
 def verify_matched(vm, path, trial, launch):
@@ -681,6 +723,8 @@ MATCHED_COLUMNS = ("guest_pid1_to_app_ns", "guest_pid1_to_display_open_ns",
                    "guest_pid1_to_input_ns", "guest_pid1_to_commit_ns",
                    "guest_pid1_to_frame_and_input_ns", "guest_swipe_to_home_commit_ns",
                    "host_launch_to_verified_ready_pixels_ns")
+PHASE_COLUMNS = ("guest_display_open_to_buffers_ns", "guest_buffers_to_sample_ns",
+                 "guest_sample_to_drawn_ns", "guest_drawn_to_ack_ns")
 
 
 def run(kernel):
@@ -695,15 +739,18 @@ def run(kernel):
     rows, records = [], []
     for trial in (*range(1, 11), "no-sensor", "no-display", "late-sensor",
                   "fastchat", "material-files", "files-no-display", "no-storage", "home",
-                  *matched_boots()):
+                  *with_poll_controls()):
         record = dict(trial=trial, qemu_result="INCOMPLETE", error="", **scope(trial),
-                      **dict.fromkeys(MATCHED_COLUMNS, ""))
+                      **dict.fromkeys(MATCHED_COLUMNS + PHASE_COLUMNS, ""), wake_seen="")
         records.append(record)
         save(attempts, records)
         try:
             row = boot(kernel, trial)
             if isinstance(trial, Matched):
-                record.update({name: row[name] for name in MATCHED_COLUMNS})
+                columns = MATCHED_COLUMNS
+                if trial.program == "accelerometer":
+                    columns += PHASE_COLUMNS + ("wake_seen",)
+                record.update({name: row[name] for name in columns})
         except Exception as error:
             record.update(qemu_result="FAIL", error=" ".join(f"{type(error).__name__}: {error}".split()))
             save(attempts, records)
@@ -723,11 +770,19 @@ def run(kernel):
     for name, series in zip(names, zip(*rows)):
         print("QEMU only", name, "n", len(series), "min", min(series),
               "median", statistics.median(series), "max", max(series))
-    matched = [row for row in records if isinstance(row["trial"], Matched)]
+    paired = [row for row in records if isinstance(row["trial"], Matched)]
+    matched = [row for row in paired if not row["trial"].poll]
     for program in PROGRAMS:
         for name in MATCHED_COLUMNS:
             series = [row[name] for row in matched if row["first_program"] == program]
             print("QEMU matched", program, name, "n", len(series), "min", min(series),
+                  "median", statistics.median(series), "max", max(series))
+    for poll, method in ((True, "poll"), (False, "notify")):
+        group = [r for r in paired if r["first_program"] == "accelerometer" and r["trial"].poll == poll]
+        print("QEMU accelerometer", method, "wake_seen", sum(r["wake_seen"] for r in group), "of", len(group))
+        for name in ("guest_pid1_to_commit_ns", *PHASE_COLUMNS):
+            series = [row[name] for row in group]
+            print("QEMU accelerometer", method, name, "n", len(series), "min", min(series),
                   "median", statistics.median(series), "max", max(series))
 
 

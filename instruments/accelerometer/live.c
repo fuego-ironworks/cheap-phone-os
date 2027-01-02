@@ -33,6 +33,7 @@ enum action update(struct live *state, const struct sample *sample)
                 return DISPLAY_FAILED;
             }
             if (result == DRAWN) {
+                state->drawn_ns = now;
                 state->painted[1] = state->visible ? state->painted[0] : 0;
                 state->painted[0] = back.pixels;
             }

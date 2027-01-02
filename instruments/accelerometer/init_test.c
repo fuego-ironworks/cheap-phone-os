@@ -9,7 +9,7 @@ static struct frame frames[COUNT];
 static unsigned slots[2][1280 * 724], started, flips, cold_swipes;
 static uint64_t tick;
 static struct command last[COUNT];
-static int fail, full;
+static int fail, full, wakes;
 static uint64_t clock_ns = MAX_AGE_NS+10;
 long os_start(const char *path, struct child *child)
 {
@@ -19,7 +19,18 @@ long os_start(const char *path, struct child *child)
     ++started;
     return child->pid;
 }
-int os_send(int fd, struct command message) { if (full) return 0; last[fd] = message; return 1; }
+int os_send(int fd, struct command message)
+{
+    if (message.op == DISPLAY_READY) {
+        assert((unsigned)fd == foreground && frames[fd].ready);
+        assert(generation == message.generation);
+        ++wakes;
+    }
+    if (full)
+        return 0;
+    last[fd] = message;
+    return 1;
+}
 long os_frame_pages(struct frame *frame) { (void)frame; assert(0); }
 uint64_t now_ns(void) { uint64_t t = clock_ns; clock_ns += tick; return t; }
 void mark(const char *key, uint64_t value)
@@ -50,10 +61,18 @@ int main(void)
     assert(first_program("cheap.first=fastchatXYZ") == HOME);
     assert(first_program("cheap.first=fastchat cheap.first=accelerometer") == HOME);
     assert(first_program("cheap.first=fastchat -- cheap.first=accelerometer") == CHAT_PAGE);
-    display = 1;
-    assert(focus(CHAT_PAGE, CHAT_PAGE) && started == 1 && frames[CHAT_PAGE].ready);
+    assert(first_program("test.poll_display") == ACCEL_PAGE && poll_display);
+    assert(first_program("test.poll_displayx") == ACCEL_PAGE && !poll_display);
+    display_ready(); /* No live child yet. */
+    assert(!wakes);
+    display = 0;
+    assert(focus(CHAT_PAGE, CHAT_PAGE) && started == 1 && !frames[CHAT_PAGE].ready);
     route('T', 432, 1000);
     assert(last[CHAT_PAGE].op == '+'); /* Input before first frame is ignored. */
+    uint32_t token = generation;
+    display_ready();
+    assert(wakes == 1 && last[CHAT_PAGE].op == DISPLAY_READY && generation == token);
+    assert(!visible && frames[CHAT_PAGE].ready);
     assert(present(CHAT_PAGE, (struct request){0, generation, 0}) == COMMITTED);
     route('T', 432, 1000);
     assert(last[CHAT_PAGE].op == 'T' && last[CHAT_PAGE].x == 432);
@@ -87,7 +106,14 @@ int main(void)
     fail = 1;
     assert(present(CHAT_PAGE, current) == FAILED && !display && !frames[CHAT_PAGE].ready);
     fail = 0;
-    display = 1;
+    poll_display = 1;
+    display_ready();
+    assert(wakes == 1 && frames[CHAT_PAGE].ready);
+    poll_display = 0;
+    full = 1;
+    display_ready();
+    assert(wakes == 2 && frames[CHAT_PAGE].ready && frames[HOME].ready);
+    full = 0;
     route('U', 0, 0);
     assert(present(HOME, (struct request){0, generation, 0}) == COMMITTED);
     route('R', 0, 0);
