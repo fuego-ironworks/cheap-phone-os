@@ -15,7 +15,9 @@ int os_watch_input(void);
 int os_regular(int fd);
 int os_mount_files(void);
 int os_boot_options(char *buffer, unsigned capacity);
-/* On hide ('-'), x selects the pixel retention policy in frame.h. */
+/* On hide ('-'), x selects the pixel retention policy in frame.h.
+ * DISPLAY_READY only wakes the command loop. It does not change focus. */
+enum { DISPLAY_READY = '!' };
 struct command { unsigned short op, x, y; uint32_t generation; };
 struct poll_slot { int fd; short events, revents; };
 void os_poll(struct poll_slot *slots, unsigned count, int timeout);
