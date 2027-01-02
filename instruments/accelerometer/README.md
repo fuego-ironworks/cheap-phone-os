@@ -78,6 +78,12 @@ requests a direct fill in the owner's back buffer. A clear carries no pixels.
 The communication protocol and frame layout require rebuilding all five
 binaries together.
 
+When the display opens, PID 1 publishes readiness in shared memory and
+wakes the foreground renderer through its command pipe. This lets a
+renderer already waiting for commands recheck readiness immediately.
+The wake does not grant focus or carry a sensor reading. If the command
+cannot be delivered the ordinary timed retry still works.
+
 A renderer gets commands on standard input, the shared file on descriptor
 3, a request pipe on 4 and a reply pipe on 5. It cannot modify its frame
 again until the owner replies. The owner checks the sender and the focus
@@ -165,7 +171,8 @@ Generated output goes under `_/out/accelerometer`.
 
 ### Comparing the three programs
 
-After these 18 cases the test starts 36 fresh VMs. Each triplet boots
+After these 18 cases the test starts 36 matched VMs and 12 interleaved
+polling controls. Each triplet in the matched series boots
 all three programs. All six orders run twice. The guest kernel, ramdisk,
 display, tablet, replay sensor and read-only disk stay the same. Only
 `cheap.first` changes. In each VM the test waits for input discovery and
@@ -188,6 +195,30 @@ rows with blank timing columns.
 - `host_launch_to_verified_ready_pixels_ns` includes launching QEMU, waiting
   for both markers and verifying the first screenshot. Keep host and guest
   intervals separate.
+
+### Measuring the display wakeup
+
+Pair each `matched-NN-accelerometer` row with `poll-NN-accelerometer`
+in the same run. Both VMs use the same image and replay. The control adds
+`test.poll_display` to suppress the wake command. The order within each
+pair alternates. Keep all pairs, including those where the renderer saw
+the ready word before it saw a command. `wake_seen` means a command was
+read before the first successful readiness check. It cannot establish
+whether the child had already gone to sleep.
+
+Four guest intervals sum to the time from display open to the first
+Accelerometer acknowledgment.
+
+| Interval | Includes |
+| --- | --- |
+| Open to buffers | Publishing readiness, scheduling and the renderer observing the ready word |
+| Buffers to sample | Waiting for the replay device to return a fresh reading |
+| Sample to drawn | Reading the record, validation, model conversion and drawing |
+| Drawn to acknowledgment | Submission, copying, freshness checks, KMS and the reply |
+
+The draw timestamp uses the existing freshness check. The renderer logs
+the breakdown after recording the first acknowledgment. The replay
+timestamps a sample on read. A physical sensor can acquire it earlier.
 
 ## Display cost experiment
 
@@ -220,7 +251,7 @@ and KMS. Neither experiment establishes physical bandwidth or visibility.
 
 `boot-attempts.tsv` records each attempt, including failures and incomplete
 runs. `virtual-boot.tsv` contains ten ordinary instrument trials only after
-all 54 boots pass. The storage field describes attached hardware. An actual
+all 66 boots pass. The storage field describes attached hardware. An actual
 directory read requires `files_ready_ns`. PID 1 no longer launches Files
 during ordinary Accelerometer timing. The timing table replaces the old
 Files-ready column with `guest_pid1_to_display_open_ns`. The last milestone

@@ -60,7 +60,8 @@ class Controls(unittest.TestCase):
         for trial, serial in cases.items():
             self.assertTrue(boot.control_ready(serial, trial))
             self.assertFalse(boot.control_ready(serial.split("\n", 1)[1], trial))
-            for event in ("sample_ns", "buffers_ns", "first_commit_ns", "expired_ns", "recovered_ns"):
+            for event in ("sample_ns", "buffers_ns", "drawn_ns", "wake_seen",
+                          "first_commit_ns", "expired_ns", "recovered_ns"):
                 with self.subTest(trial=trial, event=event), self.assertRaisesRegex(RuntimeError, event):
                     boot.control_ready(serial + trace(event + " 7"), trial)
         for event in ("home_commit_ns", "files_commit_ns", "chat_commit_ns",
@@ -155,13 +156,44 @@ class Controls(unittest.TestCase):
 class MatchedBoots(unittest.TestCase):
     launch = {
         "accelerometer": trace("first_page 0", "app_ns 11", "app_pid 2", "unshown_sample_ns 12",
-                               "buffers_ns 14", "sample_ns 15", "first_commit_ns 19"),
+                               "buffers_ns 14", "sample_ns 15", "drawn_ns 17", "wake_seen 1",
+                               "first_commit_ns 19"),
         "fastchat": trace("first_page 2", "chat_ns 11", "chat_pid 2", "chat_commit_ns 19"),
         "material-files": trace("first_page 1", "files_ns 11", "files_pid 2", "storage_wait_ns 12",
                                 "files_wait_commit_ns 14", "files_ready_ns 17", "files_commit_ns 19"),
     }
     devices = trace("pid1_ns 10", "display_open_ns 13", "input_ready_ns 20")
     swipe = trace("home_swipe_ns 23", "home_ns 27", "home_commit_ns 31")
+
+    def test_interleaved_controls_keep_the_normal_order(self):
+        series = list(boot.with_poll_controls())
+        self.assertEqual([t for t in series if not t.poll], boot.matched_boots())
+        self.assertEqual(len(set(map(str, series))), 48)
+        controls = [i for i, trial in enumerate(series) if trial.poll]
+        self.assertEqual(len(controls), 12)
+        for n, i in enumerate(controls):
+            self.assertEqual(series[i].program, "accelerometer")
+            partner = series[i + (1 if n % 2 == 0 else -1)]
+            self.assertEqual(partner, boot.Matched(series[i].position, "accelerometer"))
+
+    def test_first_frame_evidence(self):
+        serial = self.devices + self.launch["accelerometer"]
+        phases = boot.first_frame_times(serial, False)
+        self.assertEqual([phases[k] for k in boot.PHASE_COLUMNS], [1, 1, 2, 2])
+        self.assertEqual(phases["wake_seen"], 1)
+        fallback = serial.replace("wake_seen 1", "wake_seen 0")
+        for poll in (False, True):
+            self.assertEqual(boot.first_frame_times(fallback, poll)["wake_seen"], 0)
+        with self.assertRaises(RuntimeError):
+            boot.first_frame_times(serial, True)
+        delayed = serial.replace("first_commit_ns 19", "first_commit_ns 100000016")
+        self.assertEqual(boot.first_frame_times(delayed, False)["guest_drawn_to_ack_ns"], 99999999)
+        with self.assertRaises(RuntimeError):
+            boot.first_frame_times(delayed.replace("drawn_ns 17", "drawn_ns 100000015"), False)
+        for bad in (serial[:-1], serial + trace("drawn_ns 18"), serial.replace("drawn_ns 17", "drawn_ns 20"),
+                    serial.replace("drawn_ns 17", "drawn_ns 14"), serial.replace("wake_seen 1", "wake_seen 2")):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                boot.first_frame_times(bad, False)
 
     def test_balanced_fresh_launches_and_identical_devices(self):
         trials = boot.matched_boots()
@@ -176,13 +208,17 @@ class MatchedBoots(unittest.TestCase):
                 patch.object(boot, "log") as log, \
                 redirect_stdout(io.StringIO()):
             popen.return_value.__enter__.return_value.poll.return_value = None
-            for trial in trials[:3]:
+            for trial in [*trials[:3], boot.Matched(1, "accelerometer", poll=True)]:
                 log.return_value = self.devices + self.launch[trial.program] + self.swipe
+                if trial.poll:
+                    log.return_value = log.return_value.replace("wake_seen 1", "wake_seen 0")
                 row = boot.boot("kernel", trial)
                 self.assertEqual(row["guest_pid1_to_commit_ns"], 9)
                 self.assertEqual(row["guest_pid1_to_frame_and_input_ns"], 10)
                 self.assertEqual(row["guest_swipe_to_home_commit_ns"], 8)
                 args = popen.call_args.args[0].copy()
+                self.assertEqual("test.poll_display" in args[-1].split(), trial.poll)
+                args[-1] = args[-1].removesuffix(" test.poll_display")
                 selector = "cheap.first=" + trial.program
                 self.assertIn(selector, args[-1].split())
                 self.assertNotIn("test.no_accelerometer", args[-1])
@@ -190,7 +226,7 @@ class MatchedBoots(unittest.TestCase):
                 args[-1] = args[-1].replace(selector, "cheap.first=...")
                 args[args.index("-serial") + 1] = "file:..."
                 commands.append(args)
-        self.assertEqual(commands, [commands[0]] * 3)
+        self.assertEqual(commands, [commands[0]] * 4)
 
     def test_first_swipe_requires_pixels_and_complete_ack(self):
         vm = Mock()
@@ -238,6 +274,12 @@ def table(name):
         return list(csv.DictReader(source, delimiter="\t"))
 
 
+def synthetic_boot(kernel, trial):
+    if isinstance(trial, boot.Matched):
+        return dict.fromkeys(boot.MATCHED_COLUMNS + boot.PHASE_COLUMNS, 5) | {"wake_seen": int(not trial.poll)}
+    return (30, 20, 10, 1, 2, 3, 10)
+
+
 class Reports(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
@@ -257,21 +299,22 @@ class Reports(unittest.TestCase):
         self.assertFalse(any(report.exists() for report in reports))
 
     def test_even_fast_replays_leave_physical_error_unknown(self):
-        def measured(kernel, trial):
-            if isinstance(trial, boot.Matched):
-                return dict.fromkeys(boot.MATCHED_COLUMNS, 5)
-            return (30, 20, 10, 1, 2, 3, 10)
-        with patch.object(boot, "boot", measured):
+        with patch.object(boot, "boot", synthetic_boot):
             boot.run("kernel")
         timings = table("virtual-boot.tsv")
         attempts = table("boot-attempts.tsv")
         self.assertEqual([row["trial"] for row in timings], [str(i) for i in range(1, 11)])
-        self.assertEqual(len(attempts), 54)
+        self.assertEqual(len(attempts), 66)
         self.assertTrue(all(not row["guest_pid1_to_commit_ns"] for row in attempts[:18]))
         for row in attempts[18:]:
             self.assertEqual(row["sensor"], "a1-replay")
             self.assertEqual(row["storage"], "virtio-ext2-ro-attached")
             self.assertEqual(row["guest_swipe_to_home_commit_ns"], "5")
+            if row["first_program"] == "accelerometer":
+                self.assertEqual(row["wake_seen"], "0" if row["trial"].startswith("poll-") else "1")
+                self.assertEqual(row["guest_drawn_to_ack_ns"], "5")
+            else:
+                self.assertEqual(row["guest_drawn_to_ack_ns"], "")
         self.assertEqual(attempts[17]["first_program"], "home")
         self.assertEqual([row["first_program"] for row in attempts[13:17]],
                          ["fastchat", "material-files", "material-files", "material-files"])
@@ -318,11 +361,9 @@ class Reports(unittest.TestCase):
 
     def test_failed_final_swipe_invalidates_complete_series(self):
         def missing_swipe(kernel, trial):
-            if isinstance(trial, boot.Matched):
-                if trial.position == 36:
-                    raise RuntimeError("missing Home")
-                return dict.fromkeys(boot.MATCHED_COLUMNS, 5)
-            return (30, 20, 10, 1, 2, 3, 10)
+            if trial == list(boot.with_poll_controls())[-1]:
+                raise RuntimeError("missing Home")
+            return synthetic_boot(kernel, trial)
         with patch.object(boot, "boot", missing_swipe), self.assertRaisesRegex(RuntimeError, "missing Home"):
             boot.run("kernel")
         last = table("boot-attempts.tsv")[-1]
